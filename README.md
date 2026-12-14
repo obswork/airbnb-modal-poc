@@ -32,6 +32,21 @@ devai build                 # Install dependencies, build visx and capture basel
 
 In a new shell, repeat the activation and both exports from the repository root.
 
+## Use Claude Code
+
+Launch Claude Code from this checkout. Type [`/devai`](.claude/skills/devai/SKILL.md) to have Claude ask for the tasks, or paste a complete request like this one.
+
+```text
+/devai Run these three visx tasks in parallel.
+1. In the gallery, show the filtered result count and add a "Clear filter" button.
+2. In the bar chart, center F through Z below their bars without overlap on mobile.
+3. Underline the active navigation link and set aria-current="page" on it alone.
+
+Show me the diffs and screenshots for each task. Keep all changes off GitHub.
+```
+
+DevAI doesn't fetch tickets by ID. Paste the descriptions unless Claude already has them in the conversation or can read them through a connected tracker.
+
 ## Run a ticket
 
 ```bash
