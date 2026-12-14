@@ -1,4 +1,4 @@
-"""Shared Modal resources for DevAI."""
+"""Modal resources shared by the controller and GitHub publisher."""
 
 from pathlib import Path
 
@@ -6,7 +6,8 @@ import modal
 
 NAME = "airbnb-devai-poc"
 
-controller_image = modal.Image.debian_slim().add_local_python_source("app")
+# Modal includes controller.py automatically. Its two local imports need to be added explicitly.
+controller_image = modal.Image.debian_slim().add_local_python_source("app", "github")
 app = modal.App(NAME, image=controller_image)
 
 # Successive CLI calls can land in different containers. A named Dict gives all of them

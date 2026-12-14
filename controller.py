@@ -1,4 +1,4 @@
-"""Prepare visx and run background coding sessions."""
+"""Prepare visx, run coding sessions and optionally publish to a private copy."""
 
 import json
 import re
@@ -10,6 +10,7 @@ from typing import Any
 import modal
 
 from app import DevAIError, app, db, reviews, screenshots
+from github import GITHUB, GitHub
 
 # --- Configuration ---
 
@@ -270,6 +271,31 @@ def open_workspace(state: dict[str, Any]) -> modal.Sandbox:
         raise
 
 
+# --- Export Sandbox changes for the publisher ---
+def changed_files(sb: modal.Sandbox, base: str, commit: str) -> list[dict[str, Any]]:
+    """Return GitHub tree entries for files added, changed or deleted since the base commit."""
+    raw = shell(sb, f"git diff --raw -z --no-abbrev --no-renames {base} {commit}")
+    # Each raw diff entry is a pair: mode/SHA metadata, then the filename.
+    entries = []
+    parts = raw.split("\0")
+    for change, path in zip(parts[::2], parts[1::2]):
+        before, after, _, blob, _ = change[1:].split()
+        if {before, after} - {"000000", "100644"}:
+            raise DevAIError("Publishing requires regular, non-executable text files. Use devai pull.")
+        entry = {"path": path, "type": "blob", "mode": "100644"}
+        if after == "000000":
+            entries.append({**entry, "sha": None})
+            continue
+        # A formatter or the dev server may have edited the file since the checkpoint.
+        # Read the exact Git blob, preserving trailing newlines and other whitespace.
+        process = sb.exec("git", "cat-file", "blob", blob, workdir="/code", text=False)
+        content = process.stdout.read()
+        if process.wait() != 0:
+            raise DevAIError("Read committed Git blob failed")
+        entries.append({**entry, "content": content.decode("utf-8")})
+    return entries
+
+
 # --- Agent execution ---
 def failure(step: str, exc: Exception) -> str:
     """Keep the failing step visible without forwarding untrusted exception text."""
@@ -336,7 +362,7 @@ git rev-parse HEAD""",
 
 @app.function(timeout=2400, volumes={"/reviews": reviews})
 def agent_turn(sid: str, prompt: str) -> None:
-    """Run an instruction in the background and checkpoint the edits."""
+    """Run one instruction in the background, checkpoint the edits and publish if configured."""
     key = "session:" + sid
     state = db.get(key)
     if not state:
@@ -397,6 +423,10 @@ def agent_turn(sid: str, prompt: str) -> None:
             errors.append("Browser checks failed. See checks in devai status.")
         (revision / "change.patch").write_bytes(state["patch"])
         (revision / "checks.json").write_text(json.dumps(checks, indent=2))
+        if state["fork"] and not errors:
+            step = "Prepare GitHub files"
+            entries = changed_files(sb, base, commit)
+            (revision / "changes.json").write_text(json.dumps(entries))
         step = "Save evidence"
         reviews.commit()
         state["evidence"] = True
@@ -406,8 +436,9 @@ def agent_turn(sid: str, prompt: str) -> None:
     if key not in db:
         return
 
+    # A successful revert still needs to update an existing branch.
     patch = state.get("patch", b"")
-    if not patch and not errors:
+    if not patch and not state.get("published") and not errors:
         errors.append("No changes against the starting commit. Try another instruction.")
     state["passed"] = not errors
     if errors:
@@ -419,16 +450,29 @@ def agent_turn(sid: str, prompt: str) -> None:
             return
 
     state.update(status="awaiting_review", ready_at=time.time())
+    if state["fork"] and state["passed"]:
+        state["status"] = "awaiting_publish"
     db[key] = state
+    if state["status"] == "awaiting_publish" and not state["stage"]:
+        try:
+            GitHub().publish.remote(sid)
+        except Exception as exc:  # noqa: BLE001 - keep unpublished changes retryable
+            # A response can be lost after GitHub and the publisher have both finished.
+            current = db.get(key)
+            if current and current["status"] == "awaiting_publish" and current["commit"] == state["commit"]:
+                current["error"] = failure("Publish", exc)
+                db[key] = current
 
 
 # --- Session management ---
-@app.function()
+@app.function(env=GITHUB)
 def start_session(
     *,
     prompt: str,
     user: str = "unknown",
+    publish: bool = True,
     view: str = "home",
+    stage: bool = False,
 ) -> dict[str, str]:
     """Save the ticket and dispatch its first turn in the background."""
     if not prompt.strip():
@@ -444,6 +488,7 @@ def start_session(
         "sid": sid,
         "user": user,
         "branch": f"devai/{sid}",
+        "fork": None,
         "base_image": base["image"],
         "prepared_head": base["head"],
         "prepared_baseline": base.get("baseline"),
@@ -452,6 +497,15 @@ def start_session(
         "view": view,
         "status": "running",
     }
+    if publish and GITHUB["DEVAI_GITHUB_REPO"]:
+        state.update(
+            fork=GITHUB["DEVAI_GITHUB_REPO"],
+            github_user=GITHUB["DEVAI_GITHUB_USER"],
+            stage=stage,
+            title=prompt.strip().splitlines()[0][:90],
+        )
+    if stage and not state["fork"]:
+        raise ValueError("Configure a private visx target to stage changes")
     db["refresh:visx"] = now + 86400
     db["session:" + sid] = state
     agent_turn.spawn(sid, prompt)
@@ -463,15 +517,20 @@ def status(sid: str) -> dict[str, Any]:
     """Return the session record without the patch."""
     state = db["session:" + sid]
     state.pop("patch", None)
+    receipt = db.get("reviewed:" + sid)
+    if receipt and receipt == (state["started_at"], state.get("published")):
+        state["reviewed"] = state["published"]
     return state
 
 
 @app.function()
 def review(sid: str) -> bytes:
-    """Return the cumulative patch for review."""
+    """Return the cumulative diff and mark the published commit as reviewed on GitHub."""
     state = db["session:" + sid]
-    if state["status"] != "awaiting_review":
+    if state["status"] not in {"awaiting_review", "awaiting_publish", "completed"}:
         raise ValueError("No patch ready to review. Check devai status.")
+    if state["status"] == "awaiting_review" and state.get("published") and state["passed"]:
+        return GitHub().diff.remote(sid)
     return state["patch"]
 
 
@@ -481,9 +540,11 @@ def revise(sid: str, prompt: str) -> dict[str, str]:
     """Clear the previous review, dispatch a follow-up and return the session ID and status."""
     state = db["session:" + sid]
     editable = {"awaiting_review", "failed"}
+    if state.get("stage") or state.get("error"):
+        editable.add("awaiting_publish")
     if not prompt.strip():
         raise ValueError("Describe what to change")
-    if state["status"] not in editable:
+    if state.get("pr") or state["status"] not in editable:
         raise ValueError("Session busy or completed")
     # Keep the ticket's checkpoint and cumulative cost. Results and checks belong to one turn.
     for field in (
@@ -495,6 +556,8 @@ def revise(sid: str, prompt: str) -> dict[str, str]:
         "failed_at",
         "checks",
         "passed",
+        "published_at",
+        "reviewed",
     ):
         state.pop(field, None)
     state.update(status="running", evidence=False, error=None, started_at=time.time())
@@ -525,7 +588,7 @@ def end_session(
     state = db["session:" + sid]
     # Splitting export and finish keeps the session available if git apply fails locally.
     if action == "export":
-        if state["status"] != "awaiting_review" or not state["patch"]:
+        if state["status"] not in {"awaiting_review", "awaiting_publish"} or not state["patch"]:
             raise ValueError("No patch ready to apply. Check devai status.")
         return state["head"], state["commit"], state["patch"]
     if action not in {"stop", "sleep", "finish"}:
@@ -537,6 +600,7 @@ def end_session(
     if action != "sleep":
         # Signal cancellation before terminating a Sandbox that may still be busy.
         db.pop("session:" + sid)
+        db.pop("reviewed:" + sid, None)
     if state.get("sandbox_id"):
         sb = modal.Sandbox.from_id(state["sandbox_id"])
         if sb.poll() is None:
