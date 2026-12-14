@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.env*
+*.patch
+.DS_Store
+
+.ruff_cache/
+
+devai-review/
