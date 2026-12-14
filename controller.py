@@ -1,6 +1,9 @@
-"""Prepare a reusable visx checkout."""
+"""Prepare visx and run background coding sessions."""
 
+import json
+import re
 import time
+import uuid
 from typing import Any
 
 import modal
@@ -9,7 +12,11 @@ from app import DevAIError, app, db
 
 # --- Configuration ---
 
+SERVER = "exec yarn workspace @visx/demo dev -H 0.0.0.0 -p 3000"
+
 # Our SETUP OutboundPolicy ONLY allows access to the domains we require for building the sandbox image.
+# We must opt into TLS decryption when we create the Sandbox. The setup routes only
+# check hostnames, but switching to INFERENCE later requires access to the HTTP headers.
 SETUP = modal.OutboundPolicy(
     allow_tls_decryption=True,
     routes=[
@@ -20,6 +27,26 @@ SETUP = modal.OutboundPolicy(
                 "registry.yarnpkg.com",
                 "repo.yarnpkg.com",
             ]
+        ),
+        modal.OutboundRoute.any().block(),
+    ],
+)
+# Our INFERENCE OutboundPolicy ONLY allows access to the defined LLM provider and uses secret injection (beta)
+# to securely provide the required API key. The (untrusted) coding agent never sees this key.
+# Any process in this Sandbox can still make authenticated calls to that provider.
+INFERENCE = modal.OutboundPolicy(
+    allow_tls_decryption=True,
+    routes=[
+        modal.OutboundRoute.https(
+            domains=["api.anthropic.com"],
+            header_replacements=[
+                {
+                    "secret": modal.Secret.from_name(
+                        "airbnb-devai-anthropic", required_keys=["ANTHROPIC_API_KEY"]
+                    ),
+                    "headers": {"x-api-key": "$ANTHROPIC_API_KEY"},
+                }
+            ],
         ),
         modal.OutboundRoute.any().block(),
     ],
@@ -52,7 +79,7 @@ def prepare(sb: modal.Sandbox, clone: bool) -> str:
     if not clone:
         before = shell(sb, "git rev-parse HEAD", "Read prepared commit")
         step = "Refresh upstream after retry"
-        # Retry a transient GitHub failure before giving up on the refresh.
+        # A transient GitHub failure should not cost the developer a whole new session.
         checkout = "git pull --ff-only origin master || (sleep 1 && git pull --ff-only origin master)"
     shell(sb, checkout, step)
     if before is not None and before == shell(sb, "git rev-parse HEAD"):
@@ -104,3 +131,314 @@ def build_base(*, cold: bool = False) -> dict[str, Any]:
 
     db["base:visx"] = base
     return base
+
+
+@app.function(schedule=modal.Period(minutes=30))
+def refresh() -> None:
+    """Refresh visx only if someone started a session in the past 24 hours."""
+    if db.get("refresh:visx", 0) > time.time():
+        # .spawn() starts a Function in the background without waiting for it to finish.
+        build_base.spawn()
+
+
+# --- Workspace management ---
+def prepared_base() -> dict:
+    """Look up the prepared visx checkout and the runtime it was built from."""
+    base = db.get("base:visx")
+    if not base or not base.get("runtime"):
+        raise ValueError("Run devai build first")
+    return base
+
+
+def wait_for_page(sb: modal.Sandbox) -> None:
+    """Wait for the port and first compilation before opening a browser."""
+    sb.wait_until_ready(timeout=180)
+    shell(
+        sb,
+        "curl --retry 5 --retry-delay 1 --retry-connrefused -fsSL --max-time 100 http://localhost:3000/ -o /dev/null",
+        "Load the dev server homepage",
+    )
+
+
+def open_workspace(state: dict[str, Any]) -> modal.Sandbox:
+    """Start or restore the checkout and launch the server without waiting for compilation."""
+    started = time.monotonic()
+    sid = state["sid"]
+    checkpoint = state.get("checkpoint")
+    mode, policy = "base", SETUP
+    if checkpoint:
+        mode, policy = "restore", INFERENCE
+
+    # Bash waits on stdin so we can finish setup before starting the dev server.
+    sb = modal.Sandbox.create(
+        "bash",
+        "-se",
+        workdir="/code",
+        app=app,
+        image=modal.Image.from_id(checkpoint or state["base_image"]),
+        name="session-" + sid,
+        readiness_probe=modal.Probe.with_tcp(3000),
+        outbound_policy=policy,
+        cpu=2,
+        memory=8192,
+        idle_timeout=1500,
+        timeout=86400,
+        tags={"session": sid, "repo": "visx", "user": state["user"]},
+    )
+    try:
+        # Only a new ticket pulls upstream. On restore we keep the original diff base
+        # and start with INFERENCE so agent-written files never run with setup access.
+        if not checkpoint:
+            state["head"] = prepare(sb, clone=False)
+            shell(sb, f"git switch -c devai/{sid}", "Create ticket branch")
+            # Replacing the policy cuts off GitHub and registry access for every process in the Sandbox.
+            sb.set_outbound_policy(INFERENCE)
+
+        state["sandbox_id"] = sb.object_id
+        setup = time.monotonic() - started
+        # The server command uses exec to replace Bash as the entrypoint.
+        sb.stdin.write(SERVER + "\n")
+        sb.stdin.drain()
+        state["workspace"] = {"mode": mode, "setup_s": round(setup, 2)}
+        return sb
+    except Exception:
+        sb.terminate()
+        raise
+
+
+# --- Agent execution ---
+def failure(step: str, exc: Exception) -> str:
+    """Keep the failing step visible without forwarding untrusted exception text."""
+    if isinstance(exc, DevAIError):
+        return f"{step}: {exc}"
+    return f"{step} failed ({type(exc).__name__})"
+
+
+def run_agent(sb: modal.Sandbox, state: dict, prompt: str) -> list[str]:
+    """Collect the SDK result even when the page fails. Keep partial edits for review."""
+    prior = state.get("agent_session_id", "")
+    errors = []
+    process = sb.exec("python3", "/opt/agent/agent.py", prompt, prior, timeout=600)
+    # Compile the first page while Claude works. A broken page may be the very thing
+    # the developer needs Claude to fix on the next turn.
+    try:
+        wait_for_page(sb)
+        state["http_at"] = time.time()
+    except Exception as exc:  # noqa: BLE001 - still collect the SDK result and edits
+        errors.append(failure("Preview", exc))
+
+    output = process.stdout.read()
+    code = process.wait()
+    state["agent_done_at"] = time.time()
+    if code != 0:
+        return errors + [f"Claude runner exited with status {code}"]
+    try:
+        result = json.loads(output)
+    except json.JSONDecodeError:
+        return errors + ["Claude runner returned an invalid result"]
+
+    state["result"] = result
+    # The SDK reports cumulative spend. Keep the last estimate even if a later turn fails to start.
+    if result["cost_usd"] is not None:
+        state["cost_usd"] = result["cost_usd"]
+    print(state["sid"], state["user"], result["model_usage"], result["cost_usd"])
+    if prior and result["agent_session_id"] != prior:
+        errors.append("Claude did not resume the requested conversation")
+    if not result["ok"]:
+        errors.append("Claude stopped before completing the instruction. Inspect the partial changes.")
+    return errors
+
+
+def checkpoint(sb: modal.Sandbox, state: dict) -> None:
+    """Save the cumulative patch and Claude transcript before any checks can fail."""
+    base = state["head"]
+    commit = shell(
+        sb,
+        f"""git add -A
+git -c user.name=DevAI -c user.email=devai@example.invalid commit --allow-empty -qm 'feat: update session'
+git diff --binary {base} HEAD > /tmp/result.patch
+git rev-parse HEAD""",
+        "Commit edits and export patch",
+    )
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise DevAIError("Invalid Sandbox commit")
+    patch = sb.filesystem.read_bytes("/tmp/result.patch")
+    # Only advance the saved revision once its filesystem and transcript can be restored together.
+    image = sb.snapshot_filesystem()
+    state.update(commit=commit, patch=patch, checkpoint=image.object_id)
+    if state.get("result"):
+        state.setdefault("agent_session_id", state["result"]["agent_session_id"])
+
+
+@app.function(timeout=2400)
+def agent_turn(sid: str, prompt: str) -> None:
+    """Run an instruction in the background and checkpoint the edits."""
+    key = "session:" + sid
+    state = db.get(key)
+    if not state:
+        return  # Stopped while the worker was starting.
+    sb = None
+    step = "Open workspace"
+    errors = []
+    previous_patch = state.get("patch", b"")
+    state.update(passed=False)
+    try:
+        if state.get("sandbox_id"):
+            sb = modal.Sandbox.from_id(state["sandbox_id"])
+            state["workspace"] = {"mode": "live"}
+        # A Sandbox ID can outlast its process. poll() returns None while it is alive.
+        if sb is None or sb.poll() is not None:
+            sb = open_workspace(state)
+        if key not in db:
+            sb.terminate()
+            return
+        step = "Run Claude"
+        state["agent_at"] = time.time()
+        db[key] = state
+        errors = run_agent(sb, state, prompt)
+        step = "Save changes"
+        checkpoint(sb, state)
+
+        step = "Check changes"
+        base, commit = state["head"], state["commit"]
+        # Check the whole ticket. A follow-up must also fix errors from earlier commits.
+        check = sb.exec("git", "diff", "--check", base, commit, workdir="/code")
+        if check.wait() != 0:
+            errors.append("git diff --check failed. Check for whitespace errors or conflict markers.")
+    except Exception as exc:  # noqa: BLE001 - asynchronous callers see the failed step in status
+        errors.append(failure(step, exc))
+
+    if key not in db:
+        return
+
+    patch = state.get("patch", b"")
+    if not patch and not errors:
+        errors.append("No changes against the starting commit. Try another instruction.")
+    state["passed"] = not errors
+    if errors:
+        state["error"] = " ".join(errors)
+        # Only offer a failed turn for review if it saved new edits.
+        if not patch or patch == previous_patch:
+            state.update(status="failed", failed_at=time.time())
+            db[key] = state
+            return
+
+    state.update(status="awaiting_review", ready_at=time.time())
+    db[key] = state
+
+
+# --- Session management ---
+@app.function()
+def start_session(
+    *,
+    prompt: str,
+    user: str = "unknown",
+) -> dict[str, str]:
+    """Save the ticket and dispatch its first turn in the background."""
+    if not prompt.strip():
+        raise ValueError("Provide a task")
+    base = prepared_base()
+
+    # The developer keeps this ID across restarts. Each replacement Sandbox gets its own ID.
+    sid = uuid.uuid4().hex[:16]
+    now = time.time()
+    state = {
+        "sid": sid,
+        "user": user,
+        "branch": f"devai/{sid}",
+        "base_image": base["image"],
+        "created_at": now,
+        "started_at": now,
+        "status": "running",
+    }
+    db["refresh:visx"] = now + 86400
+    db["session:" + sid] = state
+    agent_turn.spawn(sid, prompt)
+    return {"sid": sid, "status": "running"}
+
+
+@app.function()
+def status(sid: str) -> dict[str, Any]:
+    """Return the session record without the patch."""
+    state = db["session:" + sid]
+    state.pop("patch", None)
+    return state
+
+
+@app.function()
+def review(sid: str) -> bytes:
+    """Return the cumulative patch for review."""
+    state = db["session:" + sid]
+    if state["status"] != "awaiting_review":
+        raise ValueError("No patch ready to review. Check devai status.")
+    return state["patch"]
+
+
+# Serialize the busy check and dispatch. The agent turns themselves can still run in parallel.
+@app.function(max_containers=1)
+def revise(sid: str, prompt: str) -> dict[str, str]:
+    """Clear the previous review, dispatch a follow-up and return the session ID and status."""
+    state = db["session:" + sid]
+    editable = {"awaiting_review", "failed"}
+    if not prompt.strip():
+        raise ValueError("Describe what to change")
+    if state["status"] not in editable:
+        raise ValueError("Session busy or completed")
+    # Keep the ticket's checkpoint and cumulative cost. Results and checks belong to one turn.
+    for field in (
+        "result",
+        "agent_at",
+        "agent_done_at",
+        "http_at",
+        "ready_at",
+        "failed_at",
+        "passed",
+    ):
+        state.pop(field, None)
+    state.update(status="running", error=None, started_at=time.time())
+    db["session:" + sid] = state
+    agent_turn.spawn(sid, prompt)
+    return {"sid": sid, "status": "running"}
+
+
+@app.function(timeout=2400)
+def resume(sid: str) -> None:
+    """Restore the workspace for preview if the session's Sandbox has exited."""
+    state = db["session:" + sid]
+    if state["status"] == "running":
+        raise ValueError("Wait for the agent before previewing")
+    if not state.get("sandbox_id"):
+        raise ValueError("No workspace yet. Check devai status and retry with devai revise.")
+    if modal.Sandbox.from_id(state["sandbox_id"]).poll() is not None:
+        sb = open_workspace(state)
+        db["session:" + sid] = state
+        wait_for_page(sb)
+
+
+@app.function(timeout=300)
+def end_session(
+    sid: str, action: str = "stop", revision: str | None = None
+) -> tuple[str, str, bytes] | None:
+    """Pause or close a session, or return (base SHA, revision, patch) for a local pull."""
+    state = db["session:" + sid]
+    # Splitting export and finish keeps the session available if git apply fails locally.
+    if action == "export":
+        if state["status"] != "awaiting_review" or not state["patch"]:
+            raise ValueError("No patch ready to apply. Check devai status.")
+        return state["head"], state["commit"], state["patch"]
+    if action not in {"stop", "sleep", "finish"}:
+        raise ValueError("Unknown session action")
+    if action != "stop" and state["status"] == "running":
+        raise ValueError("Turn in progress")
+    if action == "finish" and revision != state["commit"]:
+        raise ValueError("Newer turn exists. Keeping session.")
+    if action != "sleep":
+        # Signal cancellation before terminating a Sandbox that may still be busy.
+        db.pop("session:" + sid)
+    if state.get("sandbox_id"):
+        sb = modal.Sandbox.from_id(state["sandbox_id"])
+        if sb.poll() is None:
+            sb.terminate(wait=True)
+    # Sleep releases compute but keeps the session and checkpoint for the next preview or instruction.
+    if action != "sleep" and state.get("checkpoint"):
+        modal.Image.objects.delete(state["checkpoint"])
