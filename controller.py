@@ -225,7 +225,7 @@ def wait_for_page(sb: modal.Sandbox) -> None:
     )
 
 
-def open_workspace(state: dict[str, Any]) -> modal.Sandbox:
+def open_workspace(state: dict[str, Any], cold: bool = False) -> modal.Sandbox:
     """Start or restore the checkout and launch the server without waiting for compilation."""
     started = time.monotonic()
     sid = state["sid"]
@@ -233,6 +233,8 @@ def open_workspace(state: dict[str, Any]) -> modal.Sandbox:
     mode, policy = "base", SETUP
     if checkpoint:
         mode, policy = "restore", INFERENCE
+    if cold:
+        mode = "cold"
 
     # Bash waits on stdin so we can finish setup before starting the dev server.
     sb = modal.Sandbox.create(
@@ -254,7 +256,7 @@ def open_workspace(state: dict[str, Any]) -> modal.Sandbox:
         # Only a new ticket pulls upstream. On restore we keep the original diff base
         # and start with INFERENCE so agent-written files never run with setup access.
         if not checkpoint:
-            state["head"] = prepare(sb, clone=False)
+            state["head"] = prepare(sb, clone=cold)
             shell(sb, f"git switch -c devai/{sid}", "Create ticket branch")
             # Replacing the policy cuts off GitHub and registry access for every process in the Sandbox.
             sb.set_outbound_policy(INFERENCE)
@@ -269,6 +271,29 @@ def open_workspace(state: dict[str, Any]) -> modal.Sandbox:
     except Exception:
         sb.terminate()
         raise
+
+
+@app.function(timeout=2400)
+def benchmark_start(cold: bool) -> dict:
+    """Time one workspace through its first HTTP response, then release it."""
+    base = prepared_base()
+    # Both paths use the same runtime. Only the cold path needs to clone and build visx.
+    state = {"sid": uuid.uuid4().hex[:16], "user": "benchmark", "base_image": base["image"]}
+    if cold:
+        state["base_image"] = base["runtime"]
+
+    started = time.monotonic()
+    sb = open_workspace(state, cold=cold)
+    try:
+        wait_for_page(sb)
+        return {
+            "sid": state["sid"],
+            "head": state["head"],
+            **state["workspace"],
+            "http_s": round(time.monotonic() - started, 2),
+        }
+    finally:
+        sb.terminate(wait=True)
 
 
 # --- Export Sandbox changes for the publisher ---
