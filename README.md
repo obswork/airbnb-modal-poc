@@ -10,14 +10,14 @@ Run background coding tasks on [visx](https://github.com/airbnb/visx) from your 
 
 Requires Git, [uv](https://docs.astral.sh/uv/), a Modal workspace and an Anthropic API key with access to Opus 5.5. Modal compute and model calls incur charges. GitHub publishing is optional.
 
-Run from the repository root in Bash or Zsh.
+Run from the repository root in Bash or Zsh. Skip `modal setup` if you're already authenticated.
 
 ```bash
 uv venv --python 3.12
 source .venv/bin/activate
 uv pip install -r requirements.txt
 export PATH="$PWD:$PATH"
-modal setup                 # Skip if already authenticated
+modal setup
 modal profile current
 export MODAL_ENVIRONMENT=main
 ```
@@ -25,9 +25,9 @@ export MODAL_ENVIRONMENT=main
 In your [Modal environment](https://modal.com/docs/guide/environments), create a [Secret](https://modal.com/docs/guide/secrets) named `airbnb-devai-anthropic` with the key `ANTHROPIC_API_KEY`. Use a separate environment if `airbnb-devai-poc` is already deployed there.
 
 ```bash
-python runtimes.py          # Publish the Node, Claude and Playwright Image
-modal deploy controller.py  # Deploy the App, including the publisher
-devai build                 # Install dependencies, build visx and capture baseline screenshots
+python runtimes.py
+modal deploy controller.py
+devai build
 ```
 
 In a new shell, repeat the activation and both exports from the repository root.
@@ -51,6 +51,11 @@ DevAI doesn't fetch tickets by ID. Paste the descriptions unless Claude already 
 
 ```bash
 devai start --no-publish "Change the heading above the homepage benefits list to 'Why visx?'"
+```
+
+Copy the returned session ID into `sid`.
+
+```bash
 sid="<sid from start>"
 devai status "$sid"
 ```
@@ -59,8 +64,13 @@ The ticket [runs in the background](https://modal.com/docs/guide/function-invoca
 
 ```bash
 devai diff "$sid"
-devai preview "$sid"      # Opens a private browser preview
-devai artifacts "$sid"    # Downloads the patch, checks and screenshots to devai-review/
+devai preview "$sid"
+devai artifacts "$sid"
+```
+
+Inspect the patch, checks and screenshots in `devai-review/`. To request a revision, reuse the session ID.
+
+```bash
 devai revise "$sid" "Make the heading 'Why choose visx?'"
 devai status "$sid"
 ```
@@ -69,22 +79,24 @@ Repeat the review after each revision. If `passed` is false, inspect `error` and
 
 ### Apply the patch locally
 
-Use a clean visx checkout at the `head` SHA from `devai status`. To clone one, start outside this repo.
+Use a clean visx checkout at the `head` SHA from `devai status`. To clone one, start outside this repo. A successful `devai pull` applies the patch and closes the session.
 
 ```bash
 git clone https://github.com/airbnb/visx.git
 cd visx
 git switch -c "devai/$sid" "<head from status>"
-devai pull "$sid"         # Applies the patch and closes the session
+devai pull "$sid"
 git status --short
 git diff
 ```
 
 ## Run three tickets in parallel
 
+Start the gallery, bar chart and navigation tasks without GitHub writes. Rerun `python demo.py review` to check the latest batch.
+
 ```bash
-python demo.py --no-publish   # Start gallery, bar chart and navigation tasks
-python demo.py review         # Inspect the latest batch
+python demo.py --no-publish
+python demo.py review
 ```
 
 **Running `python demo.py` without arguments automatically publishes branches and opens up to three private PRs.** It requires [GitHub setup](#optional-github-publishing). Add `--verbose` for workspace IDs and progress details. Use `--stage` to require manual publishing instead.
@@ -95,28 +107,48 @@ Use one trusted developer per deployment. Anyone who can invoke the publisher ca
 
 1. [Copy visx](https://docs.github.com/en/repositories/creating-and-managing-repositories/duplicating-a-repository) into a private repository. Disable Actions before the first push. Keep the default branch `master` at the same commit as upstream.
 2. [Register a private GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) with Device Flow enabled and webhooks disabled. Grant **Contents** and **Pull requests** read/write access. Install it only on the private copy.
-3. Export these identifiers before each deployment. Sign in with push access.
+3. Export these identifiers before each deployment. Find the numeric repository ID with `gh api repos/OWNER/REPO --jq .id`. Sign in with push access.
 
 ```bash
 export DEVAI_GITHUB_CLIENT_ID="<GitHub App client ID>"
 export DEVAI_GITHUB_REPO="your-account/visx-private"
-export DEVAI_GITHUB_REPO_ID="<numeric repository ID>"  # gh api "repos/$DEVAI_GITHUB_REPO" --jq .id
+export DEVAI_GITHUB_REPO_ID="<numeric repository ID>"
 export DEVAI_GITHUB_USER="your-account"
 modal deploy controller.py
 devai login
 ```
 
-With publishing configured, passing turns push automatically. Use `--stage` to review before pushing or `--no-publish` to keep all changes off GitHub.
+With publishing configured, passing turns push automatically. Use `--stage` to review before pushing or `--no-publish` to keep all changes off GitHub. Revisions inherit the session's publishing mode.
 
 ```bash
 devai start --stage --check bars "Label each bar with its letter"
+```
+
+Use the returned session ID and wait for `awaiting_publish`.
+
+```bash
 sid="<sid from start>"
-devai status "$sid"       # Wait for awaiting_publish
-devai diff "$sid"         # Inspect the staged patch
+devai status "$sid"
+```
+
+Review the staged patch and screenshots.
+
+```bash
+devai diff "$sid"
 devai artifacts "$sid"
-devai publish "$sid"      # Push devai/<sid> to the private copy
-devai diff "$sid"         # Fetch the published diff and record its SHA as reviewed
-devai pr "$sid"           # Verify the SHA and open a PR with screenshots
+```
+
+When ready, push `devai/<sid>` to the private copy. The next `diff` fetches the published patch and records its SHA as reviewed.
+
+```bash
+devai publish "$sid"
+devai diff "$sid"
+```
+
+After confirming the published diff, open the PR with screenshots and close the session.
+
+```bash
+devai pr "$sid"
 devai stop "$sid"
 devai logout
 ```
