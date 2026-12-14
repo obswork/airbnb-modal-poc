@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Local CLI for background visx sessions."""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import webbrowser
+from pathlib import Path
+from urllib.parse import urlencode
+
+import modal
+
+APP = "airbnb-devai-poc"
+
+
+def remote(name, *args, **kwargs):
+    """Call a deployed Function by name and wait for its return value."""
+    # Local controller edits take effect only after deployment.
+    return modal.Function.from_name(APP, name).remote(*args, **kwargs)
+
+
+def main():
+    """Dispatch a CLI command and handle local steps such as opening a preview or applying a patch."""
+    parser = argparse.ArgumentParser(description="Run coding tasks in a remote visx checkout on Modal.")
+    commands = parser.add_subparsers(dest="cmd", required=True)
+    commands.add_parser("build", help="Prepare or refresh the visx checkout")
+    start = commands.add_parser("start", help="Start a background task and print the session ID")
+    start.add_argument("prompt", help="Describe the change to make")
+    start.add_argument(
+        "--check",
+        choices=["home", "gallery", "bars", "nav"],
+        default="home",
+        help="Capture and test this visx view (default: home)",
+    )
+    revise = commands.add_parser("revise", help="Request changes in the same session")
+    revise.add_argument("sid", help="Session ID")
+    revise.add_argument("prompt", help="Describe what to change")
+    for name, summary in {
+        "status": "Show session state, the latest result and usage",
+        "diff": "Show all changes since the session started",
+        "preview": "Open the running app in your browser",
+        "sleep": "Release the Sandbox and keep the checkpoint",
+        "pull": "Apply the patch to a clean local checkout and close the session",
+        "artifacts": "Download screenshots, checks and the patch for the latest turn",
+        "stop": "Discard the remote workspace and close the session",
+    }.items():
+        commands.add_parser(name, help=summary, description=summary).add_argument("sid", help="Session ID")
+    args = parser.parse_args()
+
+    match args.cmd:
+        case "build":
+            print(json.dumps(remote("build_base")))
+        case "start":
+            if not args.prompt.strip():
+                parser.error("Provide a task")
+            user = os.getenv("DEVAI_USER") or os.getenv("USER", "unknown")
+            result = remote(
+                "start_session",
+                prompt=args.prompt,
+                user=user,
+                view=args.check,
+            )
+            print(json.dumps(result))
+        case "revise":
+            print(json.dumps(remote("revise", args.sid, args.prompt)))
+        case "status":
+            print(json.dumps(remote("status", args.sid), indent=2))
+        case "diff":
+            sys.stdout.buffer.write(remote("review", args.sid))
+        case "artifacts":
+            images = remote("artifacts", args.sid)
+            folder = Path("devai-review") / args.sid / remote("status", args.sid)["commit"][:12]
+            folder.mkdir(parents=True, exist_ok=True)
+            for name, data in images.items():
+                (folder / name).write_bytes(data)
+            print(folder)
+        case "preview":
+            # Resume may replace an idle Sandbox. Resolve the live one by its stable
+            # session name before requesting a token for this instance's port 3000.
+            remote("resume", args.sid)
+            sb = modal.Sandbox.from_name(APP, "session-" + args.sid)
+            auth = sb.create_connect_token(port=3000)
+            # Modal exchanges the query parameter for a cookie. Open the URL directly
+            # to keep the token out of terminal output.
+            url = auth.url.rstrip("/") + "/?" + urlencode({"_modal_connect_token": auth.token})
+            if not webbrowser.open_new_tab(url):
+                raise SystemExit("Browser launch failed. URL withheld.")
+        case "pull":
+            # head is the base the laptop must match. revision identifies the edits
+            # we applied so finish can detect a newer turn before deleting the session.
+            head, revision, patch = remote("end_session", args.sid, "export")
+            root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
+            local = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+            dirty = subprocess.check_output(["git", "status", "--porcelain"])
+            if dirty or local != head or Path(root) != Path.cwd():
+                raise SystemExit(f"Run pull at the root of a clean checkout at {head}")
+            subprocess.run(["git", "apply", "-"], input=patch, check=True)
+            remote("end_session", args.sid, "finish", revision)
+            print("Applied locally. Review with git diff.")
+        case "sleep" | "stop":
+            remote("end_session", args.sid, args.cmd)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, RuntimeError) as error:
+        raise SystemExit(str(error)) from None
