@@ -4,14 +4,16 @@ import json
 import re
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 import modal
 
-from app import DevAIError, app, db
+from app import DevAIError, app, db, reviews, screenshots
 
 # --- Configuration ---
 
+VIEWS = ("home", "gallery", "bars", "nav")
 SERVER = "exec yarn workspace @visx/demo dev -H 0.0.0.0 -p 3000"
 
 # Our SETUP OutboundPolicy ONLY allows access to the domains we require for building the sandbox image.
@@ -92,9 +94,42 @@ def prepare(sb: modal.Sandbox, clone: bool) -> str:
     return shell(sb, "git rev-parse HEAD")
 
 
+# --- Review files ---
+def capture(sb: modal.Sandbox, view: str, directory: Path, phase: str) -> dict:
+    """Save the two expected PNGs per view. Only the controller can write the shared Volume."""
+    output = shell(sb, f"python3 /opt/review/capture.py {view} {phase}", f"Capture {phase} {view}")
+    views = [view]
+    if view == "all":
+        views = VIEWS
+    for name in views:
+        folder = directory / name
+        folder.mkdir(parents=True, exist_ok=True)
+        for size in ("desktop", "mobile"):
+            png = sb.filesystem.read_bytes(f"/tmp/{name}-{size}.png")
+            if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError("Invalid screenshot")
+            (folder / f"{size}.png").write_bytes(png)
+    if phase == "before":
+        return {}
+    return json.loads(output)
+
+
+@app.function(volumes={"/reviews": reviews.with_mount_options(read_only=True)})
+def artifacts(sid: str) -> dict[str, bytes]:
+    """Download the latest review bundle without waking the Sandbox."""
+    state = db["session:" + sid]
+    if not state.get("evidence"):
+        raise ValueError("No screenshots for this turn")
+    files = screenshots(state)
+    folder = Path("/reviews") / sid / state["commit"]
+    for name in ("checks.json", "change.patch"):
+        files[name] = (folder / name).read_bytes()
+    return files
+
+
 # --- Environment preparation ---
 # max_containers=1 runs builds one at a time so they don't race to update the same base Image ID.
-@app.function(timeout=2400, max_containers=1)
+@app.function(timeout=2400, max_containers=1, volumes={"/reviews": reviews})
 def build_base(*, cold: bool = False) -> dict[str, Any]:
     """Refresh the base Image and return its metadata or an 'unchanged' record with the current SHA."""
     # For a named Image, build() resolves the published ID. A changed ID means the
@@ -128,6 +163,35 @@ def build_base(*, cold: bool = False) -> dict[str, Any]:
         base = {"image": image.object_id, "head": head, "created": time.time(), "runtime": runtime_id}
     finally:
         sb.terminate()
+
+    # Exercise the exact snapshot that new sessions will use. This copy needs only localhost.
+    print("Checking prepared visx snapshot", base["image"], "at", head)
+    preview = modal.Sandbox.create(
+        "bash",
+        "-ec",
+        SERVER,
+        workdir="/code",
+        image=modal.Image.from_id(base["image"]),
+        app=app,
+        cpu=2,
+        memory=8192,
+        block_network=True,
+        timeout=600,
+        tags={"base": "visx"},
+    )
+    try:
+        # A network-blocked Sandbox cannot use a TCP readiness probe. Check from inside it.
+        shell(
+            preview,
+            "curl --retry 30 --retry-delay 1 --retry-connrefused -fsSL --max-time 100 http://localhost:3000/ -o /dev/null",
+        )
+        baseline = Path("/reviews/baselines") / runtime_id / head
+        capture(preview, "all", baseline, "before")
+        # Make the PNGs visible to other Functions before advertising the new base.
+        reviews.commit()
+        base["baseline"] = str(baseline)
+    finally:
+        preview.terminate()
 
     db["base:visx"] = base
     return base
@@ -270,7 +334,7 @@ git rev-parse HEAD""",
         state.setdefault("agent_session_id", state["result"]["agent_session_id"])
 
 
-@app.function(timeout=2400)
+@app.function(timeout=2400, volumes={"/reviews": reviews})
 def agent_turn(sid: str, prompt: str) -> None:
     """Run an instruction in the background and checkpoint the edits."""
     key = "session:" + sid
@@ -281,7 +345,7 @@ def agent_turn(sid: str, prompt: str) -> None:
     step = "Open workspace"
     errors = []
     previous_patch = state.get("patch", b"")
-    state.update(passed=False)
+    state.update(passed=False, evidence=False)
     try:
         if state.get("sandbox_id"):
             sb = modal.Sandbox.from_id(state["sandbox_id"])
@@ -291,6 +355,23 @@ def agent_turn(sid: str, prompt: str) -> None:
             sb = open_workspace(state)
         if key not in db:
             sb.terminate()
+            return
+        db[key] = state  # stop can now terminate the Sandbox during baseline capture.
+
+        folder = Path("/reviews") / sid
+        view = state["view"]
+        if not state.get("baseline"):
+            step = "Capture baseline"
+            # An upstream change invalidates the shared before images.
+            if state["head"] == state["prepared_head"]:
+                state["baseline"] = state.get("prepared_baseline")
+            if not state.get("baseline"):
+                wait_for_page(sb)
+                capture(sb, view, folder / "before", "before")
+                reviews.commit()
+                state["baseline"] = str(folder / "before")
+
+        if key not in db:
             return
         step = "Run Claude"
         state["agent_at"] = time.time()
@@ -305,6 +386,20 @@ def agent_turn(sid: str, prompt: str) -> None:
         check = sb.exec("git", "diff", "--check", base, commit, workdir="/code")
         if check.wait() != 0:
             errors.append("git diff --check failed. Check for whitespace errors or conflict markers.")
+
+        step = "Capture browser evidence"
+        revision = folder / commit
+        checks = capture(sb, view, revision, "after")
+        if not isinstance(checks, dict) or set(checks) != {"desktop", "mobile"}:
+            raise DevAIError("Expected both desktop and mobile browser checks")
+        state["checks"] = checks
+        if not all(c["ok"] is True for c in checks.values()):
+            errors.append("Browser checks failed. See checks in devai status.")
+        (revision / "change.patch").write_bytes(state["patch"])
+        (revision / "checks.json").write_text(json.dumps(checks, indent=2))
+        step = "Save evidence"
+        reviews.commit()
+        state["evidence"] = True
     except Exception as exc:  # noqa: BLE001 - asynchronous callers see the failed step in status
         errors.append(failure(step, exc))
 
@@ -319,7 +414,7 @@ def agent_turn(sid: str, prompt: str) -> None:
         state["error"] = " ".join(errors)
         # Only offer a failed turn for review if it saved new edits.
         if not patch or patch == previous_patch:
-            state.update(status="failed", failed_at=time.time())
+            state.update(status="failed", failed_at=time.time(), evidence=False)
             db[key] = state
             return
 
@@ -333,10 +428,13 @@ def start_session(
     *,
     prompt: str,
     user: str = "unknown",
+    view: str = "home",
 ) -> dict[str, str]:
     """Save the ticket and dispatch its first turn in the background."""
     if not prompt.strip():
         raise ValueError("Provide a task")
+    if view not in VIEWS:
+        raise ValueError("Choose a supported visx browser check")
     base = prepared_base()
 
     # The developer keeps this ID across restarts. Each replacement Sandbox gets its own ID.
@@ -347,8 +445,11 @@ def start_session(
         "user": user,
         "branch": f"devai/{sid}",
         "base_image": base["image"],
+        "prepared_head": base["head"],
+        "prepared_baseline": base.get("baseline"),
         "created_at": now,
         "started_at": now,
+        "view": view,
         "status": "running",
     }
     db["refresh:visx"] = now + 86400
@@ -392,10 +493,11 @@ def revise(sid: str, prompt: str) -> dict[str, str]:
         "http_at",
         "ready_at",
         "failed_at",
+        "checks",
         "passed",
     ):
         state.pop(field, None)
-    state.update(status="running", error=None, started_at=time.time())
+    state.update(status="running", evidence=False, error=None, started_at=time.time())
     db["session:" + sid] = state
     agent_turn.spawn(sid, prompt)
     return {"sid": sid, "status": "running"}
@@ -440,5 +542,11 @@ def end_session(
         if sb.poll() is None:
             sb.terminate(wait=True)
     # Sleep releases compute but keeps the session and checkpoint for the next preview or instruction.
-    if action != "sleep" and state.get("checkpoint"):
-        modal.Image.objects.delete(state["checkpoint"])
+    if action != "sleep":
+        if state.get("commit") or state.get("baseline") == f"/reviews/{sid}/before":
+            try:
+                reviews.remove_file("/" + sid, recursive=True)
+            except FileNotFoundError:
+                pass  # Capture failed before writing its first image.
+        if state.get("checkpoint"):
+            modal.Image.objects.delete(state["checkpoint"])
