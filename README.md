@@ -1,0 +1,124 @@
+# DevAI
+
+Run background coding tasks on [visx](https://github.com/airbnb/visx) from your terminal. Each ticket gets a [Modal Sandbox](https://modal.com/docs/guide/sandboxes) with Claude, the dev server and Playwright. Preview changes, request revisions and apply the patch locally or open a private PR.
+
+![A scheduled build prepares a visx Image. Controller Functions start one Sandbox per ticket, checkpoint edits and save review files to a Volume. A separate publisher writes to GitHub.](docs/architecture.png)
+
+[Editable Excalidraw diagram](docs/architecture.excalidraw) · [Controller](controller.py) · [Agent](agent.py) · [Browser checks](capture.py) · [GitHub publisher](github.py)
+
+## Setup
+
+Requires Git, [uv](https://docs.astral.sh/uv/), a Modal workspace and an Anthropic API key with access to Opus 5.5. Modal compute and model calls incur charges. GitHub publishing is optional.
+
+Run from the repository root in Bash or Zsh.
+
+```bash
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install -r requirements.txt
+export PATH="$PWD:$PATH"
+modal setup                 # Skip if already authenticated
+modal profile current
+export MODAL_ENVIRONMENT=main
+```
+
+In your [Modal environment](https://modal.com/docs/guide/environments), create a [Secret](https://modal.com/docs/guide/secrets) named `airbnb-devai-anthropic` with the key `ANTHROPIC_API_KEY`. Use a separate environment if `airbnb-devai-poc` is already deployed there.
+
+```bash
+python runtimes.py          # Publish the Node, Claude and Playwright Image
+modal deploy controller.py  # Deploy the App, including the publisher
+devai build                 # Install dependencies, build visx and capture baseline screenshots
+```
+
+In a new shell, repeat the activation and both exports from the repository root.
+
+## Run a ticket
+
+```bash
+devai start --no-publish "Change the heading above the homepage benefits list to 'Why visx?'"
+sid="<sid from start>"
+devai status "$sid"
+```
+
+The ticket [runs in the background](https://modal.com/docs/guide/function-invocation-methods). Once the status is `awaiting_review`, inspect the change.
+
+```bash
+devai diff "$sid"
+devai preview "$sid"      # Opens a private browser preview
+devai artifacts "$sid"    # Downloads the patch, checks and screenshots to devai-review/
+devai revise "$sid" "Make the heading 'Why choose visx?'"
+devai status "$sid"
+```
+
+Repeat the review after each revision. If `passed` is false, inspect `error` and `checks` before retrying. Keep the [preview URL](https://modal.com/docs/guide/sandbox-networking) private.
+
+### Apply the patch locally
+
+Use a clean visx checkout at the `head` SHA from `devai status`. To clone one, start outside this repo.
+
+```bash
+git clone https://github.com/airbnb/visx.git
+cd visx
+git switch -c "devai/$sid" "<head from status>"
+devai pull "$sid"         # Applies the patch and closes the session
+git status --short
+git diff
+```
+
+## Run three tickets in parallel
+
+```bash
+python demo.py --no-publish   # Start gallery, bar chart and navigation tasks
+python demo.py review         # Inspect the latest batch
+```
+
+**Running `python demo.py` without arguments automatically publishes branches and opens up to three private PRs.** It requires [GitHub setup](#optional-github-publishing). Add `--verbose` for workspace IDs and progress details. Use `--stage` to require manual publishing instead.
+
+## Optional GitHub publishing
+
+Use one trusted developer per deployment. Anyone who can invoke the publisher can use its active login.
+
+1. [Copy visx](https://docs.github.com/en/repositories/creating-and-managing-repositories/duplicating-a-repository) into a private repository. Disable Actions before the first push. Keep the default branch `master` at the same commit as upstream.
+2. [Register a private GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) with Device Flow enabled and webhooks disabled. Grant **Contents** and **Pull requests** read/write access. Install it only on the private copy.
+3. Export these identifiers before each deployment. Sign in with push access.
+
+```bash
+export DEVAI_GITHUB_CLIENT_ID="<GitHub App client ID>"
+export DEVAI_GITHUB_REPO="your-account/visx-private"
+export DEVAI_GITHUB_REPO_ID="<numeric repository ID>"  # gh api "repos/$DEVAI_GITHUB_REPO" --jq .id
+export DEVAI_GITHUB_USER="your-account"
+modal deploy controller.py
+devai login
+```
+
+With publishing configured, passing turns push automatically. Use `--stage` to review before pushing or `--no-publish` to keep all changes off GitHub.
+
+```bash
+devai start --stage --check bars "Label each bar with its letter"
+sid="<sid from start>"
+devai status "$sid"       # Wait for awaiting_publish
+devai diff "$sid"         # Inspect the staged patch
+devai artifacts "$sid"
+devai publish "$sid"      # Push devai/<sid> to the private copy
+devai diff "$sid"         # Fetch the published diff and record its SHA as reviewed
+devai pr "$sid"           # Verify the SHA and open a PR with screenshots
+devai stop "$sid"
+devai logout
+```
+
+If the publisher loses its login, run `devai login` again. Browser checks run in the agent's workspace. Run independent CI before merging.
+
+## Session and deployment commands
+
+| Command | Effect |
+| --- | --- |
+| `devai sleep "$sid"` | Release the Sandbox. The next preview or revision restores the [filesystem checkpoint](https://modal.com/docs/guide/sandbox-snapshots) and Claude history. |
+| `devai stop "$sid"` | Close the session and delete its latest checkpoint and review files. Published branches and PRs remain. |
+| `devai build` | Refresh the prepared checkout on demand. A [scheduled build](https://modal.com/docs/guide/cron) checks every 30 minutes for 24 hours after the last ticket starts. |
+| `modal deploy controller.py` | [Redeploy](https://modal.com/docs/cli/latest/deploy) after changing `controller.py`, `app.py` or `github.py`. |
+| `python runtimes.py && devai build` | Rebuild after changing `agent.py`, `capture.py` or the [runtime Image](runtimes.py). Start a new ticket to use it. |
+
+## Access and storage
+
+- **Network.** Setup allows GitHub and package registries. During a turn, only `api.anthropic.com` is allowed. [Secret injection (Beta)](https://modal.com/docs/guide/outbound-policies) adds the API key outside the Sandbox. Any process inside can use that route.
+- **State.** The [Dict](https://modal.com/docs/sdk/py/latest/Dict) tracks sessions and Image IDs. Entries expire after seven inactive days. The controller saves patches, browser results and screenshots to a [Volume](https://modal.com/docs/guide/volumes) the publisher reads. The Sandbox has no access to that Volume or the GitHub token.
