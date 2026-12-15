@@ -33,4 +33,4 @@ if __name__ == "__main__":
         case ["costs"]:
             costs()
         case _:
-            raise SystemExit("Usage: python bench.py [costs]")
+            raise SystemExit("Usage: python -m devai_app.bench [costs]")

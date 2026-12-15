@@ -1,13 +1,13 @@
 # Follow one ticket
 
-Start in `controller.py` at `start_session`, then follow `agent_turn`. The file puts
+Start in `devai_app/controller.py` at `start_session`, then follow `agent_turn`. The file puts
 those two functions first, followed by their steps. Bring in the prepared image
 when the ticket needs a workspace; the scheduled refresh is a later topic.
 
 ## 1. Submit and dispatch
 
 `start_session` records the ticket and the prepared environment it starts from,
-then dispatches `agent_turn`. `state.py` names the fields created at submission,
+then dispatches `agent_turn`. `devai_app/state.py` names the fields created at submission,
 added during execution, and used only for publishing.
 
 ## 2. Open the workspace
@@ -16,7 +16,7 @@ added during execution, and used only for publishing.
 adopts the explicit `Workspace` result from `workspace.open_workspace`:
 the sandbox, starting Git commit, and startup timing.
 
-In `workspace.py`, show the two paths:
+In `devai_app/workspace.py`, show the two paths:
 
 - A new ticket updates the prepared checkout, creates its branch, restricts
   outbound access, and starts the dev server.
@@ -32,26 +32,26 @@ Back in `agent_turn`, follow these calls in order:
 
 1. `ensure_baseline`: reuse screenshots only if their Git base matches; otherwise
    capture this ticket's starting checkout.
-2. `run_agent`: invoke `agent.py`, collect its result, and retain any preview errors.
+2. `run_agent`: invoke `devai_app/sandbox/agent.py`, collect its result, and retain any preview errors.
 3. `checkpoint`: save the cumulative patch and filesystem before browser checks.
 4. `collect_review`: check whitespace, capture browser evidence, and save review
    files. Prepare publishing data only when the turn has no errors.
 5. `finish_turn`: choose failure, review, or publish status. A failed turn that
    produced new edits can still be reviewed and revised.
 
-Screenshot mechanics live in `capture.py`. It takes a URL, output path,
-viewport, and optional preparation/check callbacks. `visx_checks.py` owns the
+Screenshot mechanics live in `devai_app/sandbox/capture.py`. It takes a URL, output path,
+viewport, and optional preparation/check callbacks. `devai_app/sandbox/visx_checks.py` owns the
 demo routes, selectors, interactions, and ticket-specific acceptance tests.
 The controller invokes that demo runner inside the sandbox, then copies its
 outputs into the review Volume.
 
 For the short walkthrough, stop here with a diff and screenshots. For session
 continuity, show `revise`, `end_session(..., "sleep")`, and `resume`. Open
-`github.py` only when explaining optional publishing.
+`devai_app/github.py` only when explaining optional publishing.
 
 ## 4. Explain the prepared environment
 
-`runtimes.py` publishes the tools and runner scripts. `build_base` uses that runtime
+`devai_app/runtimes.py` publishes the tools and runner scripts. `build_base` uses that runtime
 to prepare visx, validate the resulting snapshot, and advertise it for new tickets.
 Its order is: choose a reusable checkout, refresh/snapshot it, capture the baseline,
 then publish the record. A failed baseline leaves the previous record in place.
@@ -74,8 +74,10 @@ The controller owns shared state and review storage. The sandbox runs the agent,
 dev server, and browser. The publisher owns GitHub access. These are separate
 responsibilities even though their orchestration is ordinary Python.
 
-Controller dependencies are packaged in `app.py`; sandbox scripts are baked into
-the runtime in `runtimes.py`. See [Modal project structure](https://modal.com/docs/guide/project-structure).
+The `devai_app` initializer registers the controller and publisher. Deploy with
+`modal deploy -m devai_app.app`; Modal automatically includes the containing
+package. `devai_app/runtimes.py` copies only the standalone `sandbox` subpackage
+into the sandbox runtime. See [Modal project structure](https://modal.com/docs/guide/project-structure).
 
 Local tests cover snapshot decisions, startup/restore behavior, partial-failure
 review, cancellation during startup, baseline publication, and browser capture.

@@ -9,11 +9,11 @@ from typing import Any
 
 import modal
 
-from app import DevAIError, app, db, reviews, screenshots
-from github import GITHUB, GitHub
-from state import AgentResult, PreparedBase, Session
-from visx_checks import VIEWS
-from workspace import SERVER, open_workspace, reusable_base, shell, snapshot_base, wait_for_page
+from .app import DevAIError, app, db, reviews, screenshots
+from .github import GITHUB, GitHub
+from .sandbox.visx_checks import VIEWS
+from .state import AgentResult, PreparedBase, Session
+from .workspace import SERVER, open_workspace, reusable_base, shell, snapshot_base, wait_for_page
 
 REFRESH_POLL_MINUTES = 30
 REFRESH_ACTIVE_WINDOW = 24 * 60 * 60
@@ -160,7 +160,15 @@ def run_agent(sb: modal.Sandbox, state: Session, prompt: str) -> list[str]:
     """Collect the SDK result even when the page fails. Keep partial edits for review."""
     prior = state.get("agent_session_id", "")
     errors = []
-    process = sb.exec("python3", "/opt/agent/agent.py", prompt, prior, timeout=600)
+    process = sb.exec(
+        "python3",
+        "-m",
+        "sandbox.agent",
+        prompt,
+        prior,
+        env={"PYTHONPATH": "/opt/runner:/opt/agent"},
+        timeout=600,
+    )
     # Compile the first page while Claude works. A broken page may be the very thing
     # the developer needs Claude to fix on the next turn.
     try:
@@ -480,7 +488,11 @@ def benchmark_start(cold: bool) -> dict:
 
 def capture(sb: modal.Sandbox, view: str, directory: Path, phase: str) -> dict:
     """Save the two expected PNGs per view. Only the controller can write the shared Volume."""
-    output = shell(sb, f"python3 /opt/review/visx_checks.py {view} {phase}", f"Capture {phase} {view}")
+    output = shell(
+        sb,
+        f"PYTHONPATH=/opt/runner:/opt/review python3 -m sandbox.visx_checks {view} {phase}",
+        f"Capture {phase} {view}",
+    )
     views = [view]
     if view == "all":
         views = VIEWS

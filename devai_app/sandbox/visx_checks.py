@@ -80,7 +80,7 @@ def main():
     """Capture one demo view, or all baseline views, at desktop and mobile sizes."""
     from playwright.sync_api import sync_playwright
 
-    from capture import capture
+    from .capture import capture
 
     view, phase = sys.argv[1:]
     views = VIEWS if view == "all" else [view]

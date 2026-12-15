@@ -5,8 +5,8 @@ from urllib.parse import quote
 import pytest
 from playwright.sync_api import sync_playwright
 
-from capture import capture
-from visx_checks import check, show
+from devai_app.sandbox.capture import capture
+from devai_app.sandbox.visx_checks import check, show
 
 
 @pytest.fixture(scope="module")

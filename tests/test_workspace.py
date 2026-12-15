@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
-import workspace as ws
+from devai_app import workspace as ws
 
 
 @pytest.fixture

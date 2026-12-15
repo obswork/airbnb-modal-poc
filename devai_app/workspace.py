@@ -5,8 +5,8 @@ from dataclasses import dataclass
 
 import modal
 
-from app import DevAIError, app
-from state import PreparedBase, WorkspaceInfo
+from .app import DevAIError, app
+from .state import PreparedBase, WorkspaceInfo
 
 # Rebuild before the default 30-day filesystem snapshot expiry.
 MAX_BASE_REUSE_AGE = 29 * 24 * 60 * 60

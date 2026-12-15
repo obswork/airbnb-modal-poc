@@ -10,7 +10,7 @@ $ARGUMENTS
 Use the local CLI to supervise one remote visx workspace per ticket.
 Run `./devai` from this repository with the configured environment. If the virtual environment
 is inactive, use `.venv/bin/python devai`. See [Setup](../../../README.md#setup) if needed.
-Use the CLI directly. `demo.py` runs fixed tickets and can open PRs automatically.
+Use the CLI directly. `python -m devai_app.demo` runs fixed tickets and can open PRs automatically.
 
 ## Identify the work
 

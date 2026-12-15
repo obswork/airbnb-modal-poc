@@ -1,4 +1,4 @@
-"""Run Claude from /opt/agent/agent.py against the Sandbox checkout in /code."""
+"""Run Claude via python -m sandbox.agent against the Sandbox checkout in /code."""
 
 import asyncio
 import json

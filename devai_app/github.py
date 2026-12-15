@@ -8,8 +8,8 @@ from pathlib import Path
 
 import modal
 
-from app import DevAIError, app, db, reviews, screenshots
-from state import Session
+from .app import DevAIError, app, db, reviews, screenshots
+from .state import Session
 
 # These are public identifiers supplied at deployment. The access token never goes into configuration.
 GITHUB = {
@@ -26,7 +26,7 @@ GITHUB = {
 # A Modal class groups Functions that share a container. Keep one publisher warm between
 # turns so its login can stay in memory. If the container exits, run devai login again.
 @app.cls(
-    image=modal.Image.debian_slim().pip_install("httpx==0.28.1").add_local_python_source("app", "state"),
+    image=modal.Image.debian_slim().pip_install("httpx==0.28.1"),
     env=GITHUB,
     max_containers=1,
     scaledown_window=1200,

@@ -1,10 +1,12 @@
 """Publish the visx runtime without a checkout or credentials."""
 
 import argparse
+from pathlib import Path
 
 import modal
 
 SDK = "0.2.193"
+SANDBOX_SOURCE = Path(__file__).parent / "sandbox"
 
 if __name__ == "__main__":
     argparse.ArgumentParser(description=__doc__).parse_args()
@@ -23,10 +25,13 @@ if __name__ == "__main__":
             "python3 -m pip install --target /opt/review playwright==1.57.0",
             "PYTHONPATH=/opt/review python3 -m playwright install --with-deps --only-shell chromium",
         )
-        # copy=True bakes the runner and browser modules into every snapshot.
-        .add_local_file("capture.py", "/opt/review/capture.py", copy=True)
-        .add_local_file("visx_checks.py", "/opt/review/visx_checks.py", copy=True)
-        .add_local_file("agent.py", "/opt/agent/agent.py", copy=True)
+        # Sandboxes receive only the standalone runners, not the controller package.
+        .add_local_dir(
+            SANDBOX_SOURCE,
+            "/opt/runner/sandbox",
+            copy=True,
+            ignore=lambda path: path.suffix != ".py",
+        )
     )
     image.build()
     image.publish("devai-visx:node24")

@@ -15,7 +15,7 @@ from rich.console import Console
 from rich.text import Text
 
 console = Console()
-CLI = Path(__file__).with_name("devai").resolve()
+CLI = Path(__file__).resolve().parent.parent / "devai"
 REVIEW = Path("devai-review")
 TICKETS = {
     "DEV-123": (
@@ -255,7 +255,7 @@ def run(args):
     for ticket, url in sorted(results.items()):
         console.print(f"  [bold green]{ticket}[/]   {url}")
     if len(results) != len(TICKETS):
-        console.print(f"\nInspect saved sessions with python demo.py review --batch {batch}")
+        console.print(f"\nInspect saved sessions with python -m devai_app.demo review --batch {batch}")
     return len(results) == len(TICKETS)
 
 

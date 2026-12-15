@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-import controller as c
+from devai_app import controller as c
 
 
 class Records(dict):

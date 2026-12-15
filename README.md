@@ -4,7 +4,38 @@ Run background coding tasks on [visx](https://github.com/airbnb/visx) from your 
 
 ![A scheduled build prepares a visx Image. Controller Functions start one Sandbox per ticket, checkpoint edits and save review files to a Volume. A separate publisher writes to GitHub.](docs/architecture.png)
 
-[Code walkthrough](docs/walkthrough.md) · [Editable Excalidraw diagram](docs/architecture.excalidraw) · [Controller](controller.py) · [Agent](agent.py) · [Demo checks](visx_checks.py) · [GitHub publisher](github.py)
+[Code walkthrough](docs/walkthrough.md) · [Editable Excalidraw diagram](docs/architecture.excalidraw) · [Controller](devai_app/controller.py) · [Agent](devai_app/sandbox/agent.py) · [Demo checks](devai_app/sandbox/visx_checks.py) · [GitHub publisher](devai_app/github.py)
+
+## Project layout
+
+```text
+devai                      # Small CLI launcher
+devai_app/
+  __init__.py              # Register controller Functions and the GitHub class
+  app.py                   # Shared Modal app, Dict and Volume
+  controller.py            # Ticket workflow and remote commands
+  workspace.py             # Sandbox preparation and restoration
+  state.py                 # Session and result records
+  github.py                # Isolated publisher
+  cli.py                   # Local command implementations
+  demo.py / bench.py / smoke.py
+  runtimes.py              # Build and publish the sandbox runtime
+  sandbox/
+    __init__.py            # Standalone package, no controller imports
+    agent.py               # Claude runner
+    capture.py             # Reusable browser capture
+    visx_checks.py          # Demo-specific browser scenarios
+```
+
+Following [Modal's project-structure guide](https://modal.com/docs/guide/project-structure),
+application modules use relative imports and deploy with module mode. The package
+initializer registers both modules that define remote Functions/classes. Modal
+includes their containing package automatically, so the controller and publisher
+Images need no per-module source list.
+
+Sandboxes get only the `sandbox/` subpackage, copied into their runtime at
+`/opt/runner/sandbox`. Its module entrypoints run with the agent or browser
+dependencies on their Python path. They do not import the control plane.
 
 ## Setup
 
@@ -25,8 +56,8 @@ export MODAL_ENVIRONMENT=main
 In your [Modal environment](https://modal.com/docs/guide/environments), create a [Secret](https://modal.com/docs/guide/secrets) named `airbnb-devai-anthropic` with the key `ANTHROPIC_API_KEY`. Use a separate environment if `airbnb-devai-poc` is already deployed there.
 
 ```bash
-python runtimes.py
-modal deploy controller.py
+python -m devai_app.runtimes
+modal deploy -m devai_app.app
 devai build
 ```
 
@@ -92,14 +123,14 @@ git diff
 
 ## Run three tickets in parallel
 
-Start the gallery, bar chart and navigation tasks without GitHub writes. Rerun `python demo.py review` to check the latest batch.
+Start the gallery, bar chart and navigation tasks without GitHub writes. Rerun `python -m devai_app.demo review` to check the latest batch.
 
 ```bash
-python demo.py --no-publish
-python demo.py review
+python -m devai_app.demo --no-publish
+python -m devai_app.demo review
 ```
 
-**Running `python demo.py` without arguments automatically publishes branches and opens up to three private PRs.** It requires [GitHub setup](#optional-github-publishing). Add `--verbose` for workspace IDs and progress details. Use `--stage` to require manual publishing instead.
+**Running `python -m devai_app.demo` without arguments automatically publishes branches and opens up to three private PRs.** It requires [GitHub setup](#optional-github-publishing). Add `--verbose` for workspace IDs and progress details. Use `--stage` to require manual publishing instead.
 
 ## Optional GitHub publishing
 
@@ -114,7 +145,7 @@ export DEVAI_GITHUB_CLIENT_ID="<GitHub App client ID>"
 export DEVAI_GITHUB_REPO="your-account/visx-private"
 export DEVAI_GITHUB_REPO_ID="<numeric repository ID>"
 export DEVAI_GITHUB_USER="your-account"
-modal deploy controller.py
+modal deploy -m devai_app.app
 devai login
 ```
 
@@ -162,8 +193,8 @@ If the publisher loses its login, run `devai login` again. Browser checks run in
 | `devai sleep "$sid"` | Release the Sandbox. The next preview or revision restores the [filesystem checkpoint](https://modal.com/docs/guide/sandbox-snapshots) and Claude history. |
 | `devai stop "$sid"` | Close the session and delete its latest checkpoint and review files. Published branches and PRs remain. |
 | `devai build` | Refresh the prepared checkout on demand. A [scheduled build](https://modal.com/docs/guide/cron) checks every 30 minutes for 24 hours after the last ticket starts. |
-| `modal deploy controller.py` | [Redeploy](https://modal.com/docs/cli/latest/deploy) after changing `controller.py`, `workspace.py`, `state.py`, `app.py` or `github.py`. |
-| `python runtimes.py && devai build` | Rebuild after changing `agent.py`, `capture.py`, `visx_checks.py` or the [runtime Image](runtimes.py). Changes to the supported views in `visx_checks.py` also require a controller redeploy. Start a new ticket to use the rebuilt runtime. |
+| `modal deploy -m devai_app.app` | [Redeploy](https://modal.com/docs/cli/latest/deploy) after changing controller, workspace, state, app or publisher code in `devai_app/`. |
+| `python -m devai_app.runtimes && devai build` | Rebuild after changing `devai_app/sandbox/` or the [runtime Image](devai_app/runtimes.py). Changes to the supported views in `devai_app/sandbox/visx_checks.py` also require a controller redeploy. Start a new ticket to use the rebuilt runtime. |
 
 ## Access and storage
 
@@ -179,4 +210,4 @@ ruff check .
 ruff format --check .
 ```
 
-These tests mock cloud operations. Browser tests use installed Playwright Chromium or, on macOS, Chrome in a separate temporary profile. If neither is available, those tests skip; install a test browser with `python -m playwright install chromium` to run them. `smoke.py --live` remains the separate paid end-to-end check.
+These tests mock cloud operations. Browser tests use installed Playwright Chromium or, on macOS, Chrome in a separate temporary profile. If neither is available, those tests skip; install a test browser with `python -m playwright install chromium` to run them. `python -m devai_app.smoke --live` remains the separate paid end-to-end check.
