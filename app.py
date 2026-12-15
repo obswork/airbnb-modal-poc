@@ -4,10 +4,14 @@ from pathlib import Path
 
 import modal
 
+from state import Session
+
 NAME = "airbnb-devai-poc"
 
-# Modal includes controller.py automatically. Its two local imports need to be added explicitly.
-controller_image = modal.Image.debian_slim().add_local_python_source("app", "github")
+# Modal includes controller.py automatically; package its local dependencies too.
+controller_image = modal.Image.debian_slim().add_local_python_source(
+    "app", "github", "state", "workspace", "visx_checks"
+)
 app = modal.App(NAME, image=controller_image)
 
 # Successive CLI calls can land in different containers. A named Dict gives all of them
@@ -20,7 +24,7 @@ class DevAIError(RuntimeError):
     """A controller-authored message safe to show in status, without raw command output."""
 
 
-def screenshots(state: dict) -> dict[str, bytes]:
+def screenshots(state: Session) -> dict[str, bytes]:
     """Pair the original checkout with the exact Sandbox commit under review."""
     # A warm reader needs reload() to see another container's commit to the Volume.
     reviews.reload()

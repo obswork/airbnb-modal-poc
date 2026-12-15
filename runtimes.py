@@ -23,8 +23,9 @@ if __name__ == "__main__":
             "python3 -m pip install --target /opt/review playwright==1.57.0",
             "PYTHONPATH=/opt/review python3 -m playwright install --with-deps --only-shell chromium",
         )
-        # copy=True bakes both scripts into the filesystem inherited by every snapshot.
+        # copy=True bakes the runner and browser modules into every snapshot.
         .add_local_file("capture.py", "/opt/review/capture.py", copy=True)
+        .add_local_file("visx_checks.py", "/opt/review/visx_checks.py", copy=True)
         .add_local_file("agent.py", "/opt/agent/agent.py", copy=True)
     )
     image.build()

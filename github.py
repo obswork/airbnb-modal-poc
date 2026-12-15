@@ -9,6 +9,7 @@ from pathlib import Path
 import modal
 
 from app import DevAIError, app, db, reviews, screenshots
+from state import Session
 
 # These are public identifiers supplied at deployment. The access token never goes into configuration.
 GITHUB = {
@@ -25,7 +26,7 @@ GITHUB = {
 # A Modal class groups Functions that share a container. Keep one publisher warm between
 # turns so its login can stay in memory. If the container exits, run devai login again.
 @app.cls(
-    image=modal.Image.debian_slim().pip_install("httpx==0.28.1").add_local_python_source("app"),
+    image=modal.Image.debian_slim().pip_install("httpx==0.28.1").add_local_python_source("app", "state"),
     env=GITHUB,
     max_containers=1,
     scaledown_window=1200,
@@ -127,7 +128,7 @@ class GitHub:
         """Forget the in-memory token. Revocation is a separate action in GitHub settings."""
         self.token = ""
 
-    def session(self, sid: str) -> dict:
+    def session(self, sid: str) -> Session:
         """Check the current target and base before accessing a publishing session."""
         state = db["session:" + sid]
         if not re.fullmatch(r"[a-f0-9]{16}", sid) or state["branch"] != f"devai/{sid}":

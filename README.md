@@ -4,7 +4,7 @@ Run background coding tasks on [visx](https://github.com/airbnb/visx) from your 
 
 ![A scheduled build prepares a visx Image. Controller Functions start one Sandbox per ticket, checkpoint edits and save review files to a Volume. A separate publisher writes to GitHub.](docs/architecture.png)
 
-[Editable Excalidraw diagram](docs/architecture.excalidraw) · [Controller](controller.py) · [Agent](agent.py) · [Browser checks](capture.py) · [GitHub publisher](github.py)
+[Code walkthrough](docs/walkthrough.md) · [Editable Excalidraw diagram](docs/architecture.excalidraw) · [Controller](controller.py) · [Agent](agent.py) · [Demo checks](visx_checks.py) · [GitHub publisher](github.py)
 
 ## Setup
 
@@ -162,10 +162,21 @@ If the publisher loses its login, run `devai login` again. Browser checks run in
 | `devai sleep "$sid"` | Release the Sandbox. The next preview or revision restores the [filesystem checkpoint](https://modal.com/docs/guide/sandbox-snapshots) and Claude history. |
 | `devai stop "$sid"` | Close the session and delete its latest checkpoint and review files. Published branches and PRs remain. |
 | `devai build` | Refresh the prepared checkout on demand. A [scheduled build](https://modal.com/docs/guide/cron) checks every 30 minutes for 24 hours after the last ticket starts. |
-| `modal deploy controller.py` | [Redeploy](https://modal.com/docs/cli/latest/deploy) after changing `controller.py`, `app.py` or `github.py`. |
-| `python runtimes.py && devai build` | Rebuild after changing `agent.py`, `capture.py` or the [runtime Image](runtimes.py). Start a new ticket to use it. |
+| `modal deploy controller.py` | [Redeploy](https://modal.com/docs/cli/latest/deploy) after changing `controller.py`, `workspace.py`, `state.py`, `app.py` or `github.py`. |
+| `python runtimes.py && devai build` | Rebuild after changing `agent.py`, `capture.py`, `visx_checks.py` or the [runtime Image](runtimes.py). Changes to the supported views in `visx_checks.py` also require a controller redeploy. Start a new ticket to use the rebuilt runtime. |
 
 ## Access and storage
 
 - **Network.** Setup allows GitHub and package registries. During a turn, only `api.anthropic.com` is allowed. [Secret injection (Beta)](https://modal.com/docs/guide/outbound-policies) adds the API key outside the Sandbox. Any process inside can use that route.
 - **State.** The [Dict](https://modal.com/docs/sdk/py/latest/Dict) tracks sessions and Image IDs. Entries expire after seven inactive days. The controller saves patches, browser results and screenshots to a [Volume](https://modal.com/docs/guide/volumes) the publisher reads. The Sandbox has no access to that Volume or the GitHub token.
+
+## Local verification
+
+```bash
+uv pip install -r requirements-dev.txt
+python -m pytest -q
+ruff check .
+ruff format --check .
+```
+
+These tests mock cloud operations. Browser tests use installed Playwright Chromium or, on macOS, Chrome in a separate temporary profile. If neither is available, those tests skip; install a test browser with `python -m playwright install chromium` to run them. `smoke.py --live` remains the separate paid end-to-end check.

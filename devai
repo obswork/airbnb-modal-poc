@@ -12,6 +12,8 @@ from urllib.parse import urlencode
 
 import modal
 
+from visx_checks import VIEWS
+
 APP = "airbnb-devai-poc"
 
 
@@ -51,7 +53,7 @@ def main():
     start.add_argument("prompt", help="Describe the change to make")
     start.add_argument(
         "--check",
-        choices=["home", "gallery", "bars", "nav"],
+        choices=list(VIEWS),
         default="home",
         help="Capture and test this visx view (default: home)",
     )
