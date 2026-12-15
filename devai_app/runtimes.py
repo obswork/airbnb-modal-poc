@@ -1,6 +1,5 @@
 """Publish the visx runtime without a checkout or credentials."""
 
-import argparse
 from pathlib import Path
 
 import modal
@@ -9,9 +8,7 @@ SDK = "0.2.193"
 SANDBOX_SOURCE = Path(__file__).parent / "sandbox"
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__).parse_args()
-
-    # Even a cold benchmark starts with these tools. The builder snapshots visx separately.
+    # The runtime holds the tools. The builder snapshots the visx checkout separately.
     # Installing the SDK here keeps Debian mirrors and PyPI out of the Sandbox allowlist.
     image = (
         modal.Image.from_registry("node:24-bookworm")

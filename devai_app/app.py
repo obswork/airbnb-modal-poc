@@ -1,7 +1,5 @@
 """Modal resources shared by the controller and GitHub publisher."""
 
-from pathlib import Path
-
 import modal
 
 from .state import Session
@@ -17,17 +15,10 @@ db = modal.Dict.from_name(NAME, create_if_missing=True)
 reviews = modal.Volume.from_name(NAME + "-reviews", version=2, create_if_missing=True)
 
 
-class DevAIError(RuntimeError):
-    """A controller-authored message safe to show in status, without raw command output."""
+def load(sid: str) -> Session:
+    """Read a session record. A stopped or unknown session raises KeyError."""
+    return db["session:" + sid]
 
 
-def screenshots(state: Session) -> dict[str, bytes]:
-    """Pair the original checkout with the exact Sandbox commit under review."""
-    # A warm reader needs reload() to see another container's commit to the Volume.
-    reviews.reload()
-    after = Path("/reviews") / state["sid"] / state["commit"]
-    images = {}
-    for label, folder in [("before", Path(state["baseline"])), ("after", after)]:
-        for size in ("desktop", "mobile"):
-            images[f"{label}-{size}.png"] = (folder / state["view"] / f"{size}.png").read_bytes()
-    return images
+def save(state: Session) -> None:
+    db["session:" + state["sid"]] = state

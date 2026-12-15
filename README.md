@@ -1,10 +1,10 @@
 # DevAI
 
-Run background coding tasks on [visx](https://github.com/airbnb/visx) from your terminal. Each ticket gets a [Modal Sandbox](https://modal.com/docs/guide/sandboxes) with Claude, the dev server and Playwright. Preview changes, request revisions and apply the patch locally or open a private PR.
+Run background coding tasks on [visx](https://github.com/airbnb/visx) from your terminal. Each ticket gets a [Modal Sandbox](https://modal.com/docs/guide/sandboxes) with Claude, the dev server and Playwright. Preview changes, request revisions, then apply the patch locally or push it as a private PR with one command.
 
-![A scheduled build prepares a visx Image. Controller Functions start one Sandbox per ticket, checkpoint edits and save review files to a Volume. A separate publisher writes to GitHub.](docs/architecture.png)
+![A build prepares a visx Image before each new ticket and once a day. Controller Functions start one Sandbox per ticket, checkpoint edits and save review files to a Volume. A separate publisher writes to GitHub.](docs/architecture.png)
 
-[Code walkthrough](docs/walkthrough.md) · [Editable Excalidraw diagram](docs/architecture.excalidraw) · [Controller](devai_app/controller.py) · [Agent](devai_app/sandbox/agent.py) · [Demo checks](devai_app/sandbox/visx_checks.py) · [GitHub publisher](devai_app/github.py)
+[Editable Excalidraw diagram](docs/architecture.excalidraw) · [Controller](devai_app/controller.py) · [Agent](devai_app/sandbox/agent.py) · [Demo checks](devai_app/sandbox/visx_checks.py) · [GitHub publisher](devai_app/github.py)
 
 ## Project layout
 
@@ -12,19 +12,18 @@ Run background coding tasks on [visx](https://github.com/airbnb/visx) from your 
 devai                      # Small CLI launcher
 devai_app/
   __init__.py              # Register controller Functions and the GitHub class
-  app.py                   # Shared Modal app, Dict and Volume
+  app.py                   # Shared Modal app, Dict, Volume and session helpers
   controller.py            # Ticket workflow and remote commands
-  workspace.py             # Sandbox preparation and restoration
+  sandboxes.py             # Sandbox preparation and restoration
   state.py                 # Session and result records
   github.py                # Isolated publisher
   cli.py                   # Local command implementations
-  demo.py / bench.py / smoke.py
+  demo.py                  # Three-ticket demo
   runtimes.py              # Build and publish the sandbox runtime
   sandbox/
     __init__.py            # Standalone package, no controller imports
     agent.py               # Claude runner
-    capture.py             # Reusable browser capture
-    visx_checks.py          # Demo-specific browser scenarios
+    visx_checks.py         # Browser capture and demo-specific checks
 ```
 
 Following [Modal's project-structure guide](https://modal.com/docs/guide/project-structure),
@@ -57,7 +56,7 @@ In your [Modal environment](https://modal.com/docs/guide/environments), create a
 
 ```bash
 python -m devai_app.runtimes
-modal deploy -m devai_app.app
+modal deploy --strategy recreate -m devai_app.app
 devai build
 ```
 
@@ -73,7 +72,7 @@ Launch Claude Code from this checkout. Type [`/devai`](.claude/skills/devai/SKIL
 2. In the bar chart, center F through Z below their bars without overlap on mobile.
 3. Underline the active navigation link and set aria-current="page" on it alone.
 
-Show me the diffs and screenshots for each task. Keep all changes off GitHub.
+Show me the diffs and screenshots for each task. Don't open PRs.
 ```
 
 DevAI doesn't fetch tickets by ID. Paste the descriptions unless Claude already has them in the conversation or can read them through a connected tracker.
@@ -81,7 +80,7 @@ DevAI doesn't fetch tickets by ID. Paste the descriptions unless Claude already 
 ## Run a ticket
 
 ```bash
-devai start --no-publish "Change the heading above the homepage benefits list to 'Why visx?'"
+devai start "Change the heading above the homepage benefits list to 'Why visx?'"
 ```
 
 Copy the returned session ID into `sid`.
@@ -91,22 +90,30 @@ sid="<sid from start>"
 devai status "$sid"
 ```
 
-The ticket [runs in the background](https://modal.com/docs/guide/function-invocation-methods). Once the status is `awaiting_review`, inspect the change.
+The ticket [runs in the background](https://modal.com/docs/guide/function-invocation-methods). A session has one of four statuses.
+
+| Status | Meaning | Next |
+| --- | --- | --- |
+| `running` | A turn is in progress. | Wait. |
+| `ready` | The checks passed and the patch is not empty. | Review, then `revise`, `pull` or `pr`. |
+| `failed` | The turn did not pass. `error` says why. | `revise` or `stop`. |
+| `completed` | `devai pr` pushed the branch and opened the PR. | `stop`. |
+
+Once the status is `ready`, inspect the change.
 
 ```bash
 devai diff "$sid"
 devai preview "$sid"
-devai artifacts "$sid"
 ```
 
-Inspect the patch, checks and screenshots in `devai-review/`. To request a revision, reuse the session ID.
+`status` shows the browser checks, `diff` the patch and `preview` the running app. Before and after screenshots appear in the PR. To request a revision, reuse the session ID.
 
 ```bash
 devai revise "$sid" "Make the heading 'Why choose visx?'"
 devai status "$sid"
 ```
 
-Repeat the review after each revision. If `passed` is false, inspect `error` and `checks` before retrying. Keep the [preview URL](https://modal.com/docs/guide/sandbox-networking) private.
+Repeat the review after each revision. Nothing leaves Modal until you run `devai pull` or `devai pr`. Keep the [preview URL](https://modal.com/docs/guide/sandbox-networking) private.
 
 ### Apply the patch locally
 
@@ -121,84 +128,61 @@ git status --short
 git diff
 ```
 
-## Run three tickets in parallel
+### Open a private PR
 
-Start the gallery, bar chart and navigation tasks without GitHub writes. Rerun `python -m devai_app.demo review` to check the latest batch.
+This needs the [GitHub setup](#optional-github-publishing) below. When the session is `ready`, one command pushes the change as a single commit on `devai/<sid>` and opens the PR with the checks and four screenshots.
 
 ```bash
-python -m devai_app.demo --no-publish
-python -m devai_app.demo review
+devai pr "$sid" --summary "Rename the benefits heading"
+devai stop "$sid"
 ```
 
-**Running `python -m devai_app.demo` without arguments automatically publishes branches and opens up to three private PRs.** It requires [GitHub setup](#optional-github-publishing). Add `--verbose` for workspace IDs and progress details. Use `--stage` to require manual publishing instead.
+The session becomes `completed`. It accepts no more revisions, so revise first and open the PR last.
+
+## Run three tickets in parallel
+
+**`python -m devai_app.demo` opens up to three private PRs.** It requires the [GitHub setup](#optional-github-publishing) and a current `devai login`.
+
+```bash
+python -m devai_app.demo
+```
+
+The demo refreshes the prepared checkout, starts the gallery, bar chart and navigation tickets in parallel, waits for each to be `ready` and runs `devai pr`. It prints each session ID, Sandbox ID and the Modal components involved as it goes.
 
 ## Optional GitHub publishing
 
+Without this setup, tickets still run and `devai pull` takes the patch. `devai pr` reports that GitHub is not configured.
+
 Use one trusted developer per deployment. Anyone who can invoke the publisher can use its active login.
 
-1. [Copy visx](https://docs.github.com/en/repositories/creating-and-managing-repositories/duplicating-a-repository) into a private repository. Disable Actions before the first push. Keep the default branch `master` at the same commit as upstream.
+1. [Copy visx](https://docs.github.com/en/repositories/creating-and-managing-repositories/duplicating-a-repository) into a private repository. Disable Actions before the first push. Keep its `master` branch in sync with upstream so it contains the commit each ticket starts from.
 2. [Register a private GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) with Device Flow enabled and webhooks disabled. Grant **Contents** and **Pull requests** read/write access. Install it only on the private copy.
-3. Export these identifiers before each deployment. Find the numeric repository ID with `gh api repos/OWNER/REPO --jq .id`. Sign in with push access.
+3. Export these identifiers before each deployment. Sign in with push access.
 
 ```bash
 export DEVAI_GITHUB_CLIENT_ID="<GitHub App client ID>"
 export DEVAI_GITHUB_REPO="your-account/visx-private"
-export DEVAI_GITHUB_REPO_ID="<numeric repository ID>"
-export DEVAI_GITHUB_USER="your-account"
-modal deploy -m devai_app.app
+modal deploy --strategy recreate -m devai_app.app
 devai login
 ```
 
-With publishing configured, passing turns push automatically. Use `--stage` to review before pushing or `--no-publish` to keep all changes off GitHub. Revisions inherit the session's publishing mode.
+The token stays in the publisher's memory. The Sandbox never receives it. The publisher builds the commit through the GitHub API from files the controller saved, so it never runs Git or repository scripts with credentials. It refuses any target under `airbnb/`.
 
-```bash
-devai start --stage --check bars "Label each bar with its letter"
-```
-
-Use the returned session ID and wait for `awaiting_publish`.
-
-```bash
-sid="<sid from start>"
-devai status "$sid"
-```
-
-Review the staged patch and screenshots.
-
-```bash
-devai diff "$sid"
-devai artifacts "$sid"
-```
-
-When ready, push `devai/<sid>` to the private copy. The next `diff` fetches the published patch and records its SHA as reviewed.
-
-```bash
-devai publish "$sid"
-devai diff "$sid"
-```
-
-After confirming the published diff, open the PR with screenshots and close the session.
-
-```bash
-devai pr "$sid"
-devai stop "$sid"
-devai logout
-```
-
-If the publisher loses its login, run `devai login` again. Browser checks run in the agent's workspace. Run independent CI before merging.
+If the publisher loses its login, run `devai login` again. Browser checks run in the agent's Sandbox. Run independent CI before merging.
 
 ## Session and deployment commands
 
 | Command | Effect |
 | --- | --- |
 | `devai sleep "$sid"` | Release the Sandbox. The next preview or revision restores the [filesystem checkpoint](https://modal.com/docs/guide/sandbox-snapshots) and Claude history. |
-| `devai stop "$sid"` | Close the session and delete its latest checkpoint and review files. Published branches and PRs remain. |
-| `devai build` | Refresh the prepared checkout on demand. A [scheduled build](https://modal.com/docs/guide/cron) checks every 30 minutes for 24 hours after the last ticket starts. |
-| `modal deploy -m devai_app.app` | [Redeploy](https://modal.com/docs/cli/latest/deploy) after changing controller, workspace, state, app or publisher code in `devai_app/`. |
+| `devai stop "$sid"` | Close the session and delete its Sandbox, latest checkpoint and review files. A pushed branch and its PR remain. |
+| `devai build` | Refresh the prepared checkout on demand. Each new ticket also refreshes it before starting. A [scheduled run](https://modal.com/docs/guide/cron) of the same Function renews it once a day. |
+| `modal deploy --strategy recreate -m devai_app.app` | [Redeploy](https://modal.com/docs/cli/latest/deploy) after changing controller, sandboxes, state, app or publisher code in `devai_app/`. |
 | `python -m devai_app.runtimes && devai build` | Rebuild after changing `devai_app/sandbox/` or the [runtime Image](devai_app/runtimes.py). Changes to the supported views in `devai_app/sandbox/visx_checks.py` also require a controller redeploy. Start a new ticket to use the rebuilt runtime. |
 
 ## Access and storage
 
-- **Network.** Setup allows GitHub and package registries. During a turn, only `api.anthropic.com` is allowed. [Secret injection (Beta)](https://modal.com/docs/guide/outbound-policies) adds the API key outside the Sandbox. Any process inside can use that route.
+- **Network.** Only the build Sandbox can reach GitHub and package registries. A ticket Sandbox can reach only `api.anthropic.com`, from creation. [Secret injection (Beta)](https://modal.com/docs/guide/outbound-policies) adds the API key outside the Sandbox. Any process inside can use that route.
 - **State.** The [Dict](https://modal.com/docs/sdk/py/latest/Dict) tracks sessions and Image IDs. Entries expire after seven inactive days. The controller saves patches, browser results and screenshots to a [Volume](https://modal.com/docs/guide/volumes) the publisher reads. The Sandbox has no access to that Volume or the GitHub token.
 
 ## Local verification
@@ -210,4 +194,4 @@ ruff check .
 ruff format --check .
 ```
 
-These tests mock cloud operations. Browser tests use installed Playwright Chromium or, on macOS, Chrome in a separate temporary profile. If neither is available, those tests skip; install a test browser with `python -m playwright install chromium` to run them. `python -m devai_app.smoke --live` remains the separate paid end-to-end check.
+These tests mock cloud operations. Browser tests use installed Playwright Chromium or, on macOS, Chrome in a separate temporary profile. If neither is available, those tests skip; install a test browser with `python -m playwright install chromium` to run them. `python -m devai_app.demo` is the paid end-to-end check.

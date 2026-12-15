@@ -3,8 +3,6 @@
 import json
 import re
 import sys
-from functools import partial
-from pathlib import Path
 
 VIEWS = {"home": "/", "gallery": "/gallery", "bars": "/bars", "nav": "/"}
 
@@ -76,11 +74,39 @@ def check(page, initial, *, view):
     return "Homepage introduction rendered."
 
 
+def capture(browser, url, path, view, size, viewport, baseline=False):
+    """Screenshot the view, then check it. A failed check still leaves a screenshot.
+
+    A baseline run only takes the screenshot, and raises if the page cannot be shown.
+    """
+    from playwright.sync_api import Error
+
+    style = "nextjs-portal{display:none}"
+    page = browser.new_page(viewport=viewport, device_scale_factor=2, reduced_motion="reduce")
+    page.set_default_timeout(15000)
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=90000)
+        initial = show(page, view, size)
+        page.evaluate("document.fonts.ready")
+        page.screenshot(path=path, animations="disabled", style=style)
+        if baseline:
+            return None
+        return {"ok": True, "detail": check(page, initial, view=view)}
+    except (AssertionError, Error) as error:
+        if baseline:
+            raise
+        page.screenshot(path=path, style=style)
+        reason = "Could not render or interact with the page"
+        if isinstance(error, AssertionError) and str(error):
+            reason = str(error)
+        return {"ok": False, "detail": reason}
+    finally:
+        page.close()
+
+
 def main():
     """Capture one demo view, or all baseline views, at desktop and mobile sizes."""
     from playwright.sync_api import sync_playwright
-
-    from .capture import capture
 
     view, phase = sys.argv[1:]
     views = VIEWS if view == "all" else [view]
@@ -92,12 +118,11 @@ def main():
                 results[size] = capture(
                     browser,
                     "http://localhost:3000" + VIEWS[view],
-                    Path(f"/tmp/{view}-{size}.png"),
-                    viewport={"width": width, "height": height},
-                    prepare=partial(show, view=view, size=size),
-                    check=partial(check, view=view),
+                    f"/tmp/{view}-{size}.png",
+                    view,
+                    size,
+                    {"width": width, "height": height},
                     baseline=phase == "before",
-                    screenshot_style="nextjs-portal{display:none}",
                 )
             print(json.dumps(results))
         browser.close()

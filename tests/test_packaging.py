@@ -34,8 +34,7 @@ def test_copied_sandbox_package_does_not_import_controller(tmp_path):
             "-c",
             """
 import sys
-from sandbox.capture import capture
-from sandbox.visx_checks import VIEWS
+from sandbox.visx_checks import VIEWS, capture
 assert callable(capture) and 'gallery' in VIEWS
 assert 'modal' not in sys.modules
 assert 'devai_app' not in sys.modules

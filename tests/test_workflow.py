@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from devai_app import app as shared
 from devai_app import controller as c
 
 
@@ -25,13 +26,7 @@ def state():
     return {
         "sid": "sid",
         "user": "user",
-        "branch": "devai/sid",
-        "fork": None,
-        "base_image": "base",
-        "prepared_head": "head",
-        "prepared_baseline": "/baseline",
-        "created_at": 0,
-        "started_at": 0,
+        "title": "task",
         "view": "home",
         "status": "running",
         "head": "head",
@@ -41,94 +36,117 @@ def state():
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
-    monkeypatch.setattr(c, "db", Records())
+    records = Records()
+    monkeypatch.setattr(shared, "db", records)
+    monkeypatch.setattr(c, "db", records)
     monkeypatch.setattr(c, "reviews", Mock())
-    monkeypatch.setattr(c, "GitHub", Mock())
     monkeypatch.setattr(
         c.modal.Sandbox, "create", Mock(side_effect=AssertionError("No live sandbox in tests"))
     )
 
 
-@pytest.mark.parametrize(
-    "errors,patch,previous,published,fork,expected",
-    [
-        ([], b"new", b"", None, None, "awaiting_review"),
-        ([], b"new", b"", None, "private/repo", "awaiting_publish"),
-        (["check failed"], b"new", b"old", None, "private/repo", "awaiting_review"),
-        (["check failed"], b"old", b"old", None, None, "failed"),
-        ([], b"", b"", None, None, "failed"),
-        ([], b"", b"old", "published", "private/repo", "awaiting_publish"),
-    ],
-)
-def test_turn_outcome_preserves_partial_changes(state, errors, patch, previous, published, fork, expected):
-    state.update(patch=patch, published=published, fork=fork)
-    c.finish_turn(state, errors.copy(), previous)
-    assert state["status"] == expected
-    assert state["patch"] == patch
-    assert state["passed"] == (not errors and expected != "failed")
+@pytest.mark.parametrize("status,allowed", [("ready", True), ("failed", True), ("completed", False)])
+def test_revise_starts_a_new_turn_from_ready_or_failed(state, monkeypatch, status, allowed):
+    state.update(status=status, error="old", checks={})
+    c.save(state)
+    monkeypatch.setattr(c, "agent_turn", Mock())
+    if not allowed:
+        with pytest.raises(ValueError):
+            c.revise.local("sid", "again")
+        return
+    c.revise.local("sid", "again")
+    result = c.load("sid")
+    assert result["status"] == "running"
+    assert "error" not in result and "checks" not in result
+    c.agent_turn.spawn.assert_called_once_with("sid", "again")
 
 
-def test_matching_baseline_avoids_recapture(state, monkeypatch):
-    capture = Mock()
-    monkeypatch.setattr(c, "capture", capture)
-    c.ensure_baseline(Mock(), state)
-    assert state["baseline"] == "/baseline"
-    capture.assert_not_called()
-
-
-def test_changed_head_captures_and_commits_before_advertising_baseline(state, monkeypatch):
-    state["head"] = "changed"
-    monkeypatch.setattr(c, "wait_for_page", Mock())
-    monkeypatch.setattr(c, "capture", Mock())
-    c.reviews.commit.side_effect = lambda: "baseline" not in state or pytest.fail("Published too early")
-    c.ensure_baseline(Mock(), state)
-    assert state["baseline"] == "/reviews/sid/before"
-    c.capture.assert_called_once()
-    c.reviews.commit.assert_called_once()
-
-
-def test_worker_checkpoints_before_checks_and_preserves_edits_on_failure(state, monkeypatch):
-    c.db["session:sid"] = state
-    sb = Mock()
-    sb.poll.return_value = None
-    monkeypatch.setattr(c.modal.Sandbox, "from_id", lambda _: sb)
+def test_new_ticket_refreshes_base_before_starting_from_it(state, monkeypatch):
+    del state["head"], state["sandbox_id"]
     events = []
-    monkeypatch.setattr(c, "ensure_baseline", lambda *a: events.append("baseline"))
-    monkeypatch.setattr(c, "run_agent", lambda *a: events.append("agent") or ["agent interrupted"])
+    base = {"image": "fresh", "head": "latest", "created": 1, "runtime": "runtime", "baseline": "/b"}
+    build = Mock(remote=lambda: events.append("build") or c.db.__setitem__("base:visx", base))
+    monkeypatch.setattr(c, "build_base", build)
+    opened = Mock(side_effect=lambda *a: events.append("open") or Mock(object_id="new"))
+    monkeypatch.setattr(c, "start_sandbox", opened)
+    c.open_sandbox(state)
+    assert events == ["build", "open"]
+    opened.assert_called_once_with("sid", "user", "fresh")
+    assert (state["head"], state["baseline"], state["sandbox_id"]) == ("latest", "/b", "new")
 
-    def checkpoint(sb, state):
-        events.append("checkpoint")
-        state.update(patch=b"partial", checkpoint="snapshot", commit="commit")
 
-    def review(sb, state, errors):
-        events.append("review")
-        raise ValueError("broken page")
+def test_restore_keeps_git_base_and_skips_the_build(state, monkeypatch):
+    state.update(checkpoint="checkpoint", baseline="/original")
+    monkeypatch.setattr(c, "build_base", Mock(remote=Mock(side_effect=AssertionError("No build"))))
+    opened = Mock(return_value=Mock(object_id="new"))
+    monkeypatch.setattr(c, "start_sandbox", opened)
+    c.open_sandbox(state)
+    opened.assert_called_once_with("sid", "user", "checkpoint")
+    assert (state["head"], state["baseline"]) == ("head", "/original")
 
-    monkeypatch.setattr(c, "checkpoint", checkpoint)
-    monkeypatch.setattr(c, "collect_review", review)
+
+@pytest.fixture
+def turn(state, monkeypatch):
+    """Record the order of the turn's steps against a live Sandbox."""
+    c.save(state)
+    monkeypatch.setattr(c, "live_sandbox", lambda state: Mock())
+    events = []
+    for step in ("run_agent", "checkpoint", "collect_review"):
+        monkeypatch.setattr(c, step, lambda *a, step=step: events.append(step))
+    return events
+
+
+def test_turn_runs_its_steps_in_order_and_ends_ready(turn):
     c.agent_turn.local("sid", "change")
-    result = c.db["session:sid"]
-    assert events == ["baseline", "agent", "checkpoint", "review"]
-    assert result["patch"] == b"partial"
+    result = c.load("sid")
+    assert turn == ["run_agent", "checkpoint", "collect_review"]
+    assert result["status"] == "ready"
+
+
+def test_failing_step_fails_the_turn_and_keeps_the_checkpoint(turn, monkeypatch):
+    monkeypatch.setattr(c, "checkpoint", lambda sb, state: state.update(checkpoint="snapshot"))
+    monkeypatch.setattr(c, "collect_review", Mock(side_effect=RuntimeError("Browser checks failed")))
+    c.agent_turn.local("sid", "change")
+    result = c.load("sid")
+    assert result["status"] == "failed"
+    assert "Browser checks failed" in result["error"]
     assert result["checkpoint"] == "snapshot"
-    assert result["status"] == "awaiting_review"
-    assert not result["passed"]
-    c.GitHub.assert_not_called()
 
 
-def test_stopped_ticket_is_not_recreated_during_startup(state, monkeypatch):
-    del state["sandbox_id"]
-    c.db["session:sid"] = state
-    sb = Mock()
-
-    def restore(state):
-        del c.db["session:sid"]
-        return sb
-
-    monkeypatch.setattr(c, "restore_workspace", restore)
+def test_stopped_ticket_is_not_written_back(turn, monkeypatch):
+    monkeypatch.setattr(c, "run_agent", lambda *a: c.db.pop("session:sid"))
     c.agent_turn.local("sid", "change")
     assert "session:sid" not in c.db
-    sb.terminate.assert_called_once()
+
+
+def test_empty_patch_is_not_ready(state):
+    state.update(patch=b"")
+    with pytest.raises(RuntimeError, match="No changes"):
+        c.collect_review(Mock(), state)
+
+
+def test_sleep_keeps_the_session_and_stop_removes_it(state, monkeypatch):
+    state.update(status="ready", checkpoint="snapshot")
+    c.save(state)
+    sb = Mock()
+    monkeypatch.setattr(c, "live_sandbox", lambda state: sb)
+    monkeypatch.setattr(c.modal.Image, "objects", Mock())
+    c.sleep.local("sid")
+    assert c.load("sid")["checkpoint"] == "snapshot"
+    c.stop.local("sid")
+    assert "session:sid" not in c.db
+    assert sb.terminate.call_count == 2
+    c.reviews.remove_file.assert_called_once_with("/sid", recursive=True)
+    c.modal.Image.objects.delete.assert_called_once_with("snapshot")
+
+
+def test_review_needs_a_ready_patch(state):
+    state.update(patch=b"patch")
+    c.save(state)
+    with pytest.raises(ValueError):
+        c.review.local("sid")
+    c.save({**state, "status": "ready"})
+    assert c.review.local("sid") == b"patch"
 
 
 def test_base_is_published_only_after_baseline_success(monkeypatch):
