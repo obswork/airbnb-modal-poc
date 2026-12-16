@@ -8,8 +8,7 @@ SDK = "0.2.193"
 SANDBOX_SOURCE = Path(__file__).parent / "sandbox"
 
 if __name__ == "__main__":
-    # The runtime holds the tools. The builder snapshots the visx checkout separately.
-    # Installing the SDK here keeps Debian mirrors and PyPI out of the Sandbox allowlist.
+    # Tools are installed here, so no Sandbox needs Debian mirrors or PyPI.
     image = (
         modal.Image.from_registry("node:24-bookworm")
         .apt_install("python3-pip")
@@ -22,7 +21,6 @@ if __name__ == "__main__":
             "python3 -m pip install --target /opt/review playwright==1.57.0",
             "PYTHONPATH=/opt/review python3 -m playwright install --with-deps --only-shell chromium",
         )
-        # Sandboxes receive only the standalone runners, not the controller package.
         .add_local_dir(
             SANDBOX_SOURCE,
             "/opt/runner/sandbox",

@@ -1,5 +1,5 @@
-"""Import every module that registers Functions or classes on the shared Modal app."""
+"""Import the module that registers Functions on the shared Modal app."""
 
-from . import controller, github
+from . import controller
 
-__all__ = ["controller", "github"]
+__all__ = ["controller"]

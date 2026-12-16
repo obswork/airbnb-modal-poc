@@ -74,11 +74,8 @@ def check(page, initial, *, view):
     return "Homepage introduction rendered."
 
 
-def capture(browser, url, path, view, size, viewport, baseline=False):
-    """Screenshot the view, then check it. A failed check still leaves a screenshot.
-
-    A baseline run only takes the screenshot, and raises if the page cannot be shown.
-    """
+def capture(browser, url, path, view, size, viewport):
+    """Screenshot the view, then check it. A failed check still leaves a screenshot."""
     from playwright.sync_api import Error
 
     style = "nextjs-portal{display:none}"
@@ -89,12 +86,8 @@ def capture(browser, url, path, view, size, viewport, baseline=False):
         initial = show(page, view, size)
         page.evaluate("document.fonts.ready")
         page.screenshot(path=path, animations="disabled", style=style)
-        if baseline:
-            return None
         return {"ok": True, "detail": check(page, initial, view=view)}
     except (AssertionError, Error) as error:
-        if baseline:
-            raise
         page.screenshot(path=path, style=style)
         reason = "Could not render or interact with the page"
         if isinstance(error, AssertionError) and str(error):
@@ -105,27 +98,18 @@ def capture(browser, url, path, view, size, viewport, baseline=False):
 
 
 def main():
-    """Capture one demo view, or all baseline views, at desktop and mobile sizes."""
+    """Capture and check one demo view at desktop and mobile sizes, then print the results as JSON."""
     from playwright.sync_api import sync_playwright
 
-    view, phase = sys.argv[1:]
-    views = VIEWS if view == "all" else [view]
+    view = sys.argv[1]
+    results = {}
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        for view in views:
-            results = {}
-            for size, width, height in [("desktop", 1280, 860), ("mobile", 390, 844)]:
-                results[size] = capture(
-                    browser,
-                    "http://localhost:3000" + VIEWS[view],
-                    f"/tmp/{view}-{size}.png",
-                    view,
-                    size,
-                    {"width": width, "height": height},
-                    baseline=phase == "before",
-                )
-            print(json.dumps(results))
+        for size, width, height in [("desktop", 1280, 860), ("mobile", 390, 844)]:
+            url, path = "http://localhost:3000" + VIEWS[view], f"/reviews/{size}.png"
+            results[size] = capture(browser, url, path, view, size, {"width": width, "height": height})
         browser.close()
+    print(json.dumps(results))
 
 
 if __name__ == "__main__":

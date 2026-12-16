@@ -1,15 +1,12 @@
 """Records kept in the Modal Dict. Optional session fields appear as the ticket progresses."""
 
-from typing import Any, Literal, NotRequired, Required, TypedDict
+from typing import Any, Literal, Required, TypedDict
 
 
-class PreparedBase(TypedDict):
+class AgentImage(TypedDict):
     image: str
     head: str
-    created: float
-    runtime: str
-    # Added once the snapshot's screenshots are saved, before the record is published.
-    baseline: NotRequired[str]
+    builder_image: str
 
 
 class Session(TypedDict, total=False):
@@ -17,21 +14,20 @@ class Session(TypedDict, total=False):
     user: Required[str]
     title: Required[str]
     view: Required[str]
-    # running → ready or failed. revise → running again. devai pr: ready → completed.
+    # running → ready or failed. steer → running. pr: ready → completed.
     status: Required[Literal["running", "ready", "failed", "completed"]]
 
-    # The Sandbox and cumulative changes survive follow-up turns.
+    # The commit and Agent Image the session started on.
     head: str
-    baseline: str
+    agent_image: str
     sandbox_id: str
-    checkpoint: str
-    patch: bytes
     agent_session_id: str
 
-    # The latest turn: Claude's result, one browser check per size, or an error.
+    # The latest turn.
     result: dict[str, Any]
     checks: dict[str, dict[str, Any]]
     error: str
 
-    # Set once devai pr has pushed the branch and opened the PR.
+    branch: str
+    compare: str
     pr: str

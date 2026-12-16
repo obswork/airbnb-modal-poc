@@ -9,8 +9,8 @@ import pytest
 PROJECT = Path(__file__).resolve().parent.parent
 
 
-@pytest.mark.parametrize("entrypoint", ["app.start_session", "app.GitHub.pr"])
-def test_module_entrypoint_registers_controller_and_publisher(entrypoint):
+@pytest.mark.parametrize("entrypoint", ["app.agent_turn", "app.pr"])
+def test_module_entrypoint_registers_functions(entrypoint):
     result = subprocess.run(
         [sys.executable, "-m", "modal", "run", "-m", f"devai_app.app::{entrypoint}", "--help"],
         cwd=PROJECT,

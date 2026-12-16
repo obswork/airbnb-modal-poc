@@ -49,9 +49,3 @@ def test_failed_check_still_saves_a_screenshot_and_gives_the_reason(browser, tmp
     assert result == {"ok": False, "detail": "Expected labels F through Z"}
     assert (tmp_path / "bars.png").exists()
     assert not browser.contexts
-
-
-def test_baseline_takes_the_screenshot_without_checking(browser, tmp_path):
-    result = run(browser, tmp_path / "bars.png", bars_page(lambda letter: "?"), baseline=True)
-    assert result is None
-    assert (tmp_path / "bars.png").exists()

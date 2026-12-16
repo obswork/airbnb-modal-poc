@@ -1,4 +1,4 @@
-"""Modal resources shared by the controller and GitHub publisher."""
+"""Modal resources shared by every Function."""
 
 import modal
 
@@ -6,11 +6,8 @@ from .state import Session
 
 NAME = "airbnb-devai-poc"
 
-# Modal automatically includes devai_app for Functions defined in this package.
 app = modal.App(NAME, image=modal.Image.debian_slim())
 
-# Successive CLI calls can land in different containers. A named Dict gives all of them
-# the same prepared checkout (base:visx) and developer sessions (session:<sid>).
 db = modal.Dict.from_name(NAME, create_if_missing=True)
 reviews = modal.Volume.from_name(NAME + "-reviews", version=2, create_if_missing=True)
 

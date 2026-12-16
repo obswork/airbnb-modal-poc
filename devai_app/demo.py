@@ -7,10 +7,11 @@ from textwrap import wrap
 from rich.console import Console
 from rich.text import Text
 
-from .cli import github, remote
+from .app import load
+from .cli import remote, submit
 
 console = Console()
-# Each ticket names its browser check and its task. The first line becomes the PR title.
+# The first line of each task becomes the PR title.
 TICKETS = {
     "DEV-123": (
         "gallery",
@@ -49,7 +50,7 @@ def wait_for_ready(ticket, sid, progress):
     deadline = time.monotonic() + 600
     heartbeat = time.monotonic() + 20
     while time.monotonic() < deadline:
-        state = remote("status", sid)
+        state = load(sid)
         if state.get("sandbox_id") and not started:
             started = True
             progress(
@@ -74,7 +75,6 @@ def main():
     started = time.monotonic()
 
     def progress(ticket, message, detail="", style="cyan"):
-        # One print per update keeps concurrent tickets' output together.
         line = Text()
         line.append(f"  {time.monotonic() - started:4.0f}s   ", style="dim")
         line.append(ticket.ljust(10), style=f"bold {style}")
@@ -84,13 +84,7 @@ def main():
                 line.append("\n" + " " * 20 + part, style="dim")
         console.print(line)
 
-    console.print("\n[bold]01   Prepare once[/]   ·   airbnb/visx\n")
-    progress("Build", "Checking the prepared checkout", "build_base · pull, build and snapshot if needed")
-    base = remote("build_base")
-    head = base.get("unchanged") or base["head"]
-    progress("Ready", f"Prepared checkout · {head[:7]}", base.get("image", "Reusing the saved Image"))
-
-    console.print("\n[bold]02   Run in parallel[/]   ·   one private PR per ready ticket\n")
+    console.print("\n[bold]Run in parallel[/]   ·   one private PR per ready ticket\n")
     for ticket, (_, task) in TICKETS.items():
         console.print(f"  [bold]{ticket}[/]   {task.splitlines()[0]}")
     console.print()
@@ -98,22 +92,17 @@ def main():
 
     def run_ticket(ticket):
         view, task = TICKETS[ticket]
-        sid = remote("start_session", prompt=f"{ticket} {task}\n{GUIDANCE}", user="demo", view=view)["sid"]
-        # Print the session ID so an interrupted run can be finished by hand.
-        progress(ticket, f"Starting a Sandbox · session {sid}", "start_session → Dict → agent_turn.spawn()")
+        sid = submit(f"{ticket} {task}\n{GUIDANCE}", user="demo", view=view)["sid"]
+        progress(ticket, f"Starting a Sandbox · session {sid}", "submit → Dict → agent_turn.spawn()")
         state = wait_for_ready(ticket, sid, progress)
         progress(
             ticket,
-            "Playwright passed on desktop and mobile",
-            f"{state['checks']['desktop']['detail']}\nCheckpoint Image {state['checkpoint']}",
+            f"Playwright passed on desktop and mobile · pushed {state['branch']}",
+            state["checks"]["desktop"]["detail"],
             "green",
         )
-        progress(
-            ticket,
-            "Pushing the branch and opening the PR",
-            f"GitHub publisher · saved files on the Volume → branch devai/{sid}",
-        )
-        url = github().pr.remote(sid)
+        progress(ticket, "Opening the PR", "pr Function · screenshots from the Volume")
+        url = remote("pr", sid)
         progress(ticket, "PR opened · #" + url.rsplit("/", 1)[-1], url, "green")
         return url
 
