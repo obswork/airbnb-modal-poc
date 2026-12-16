@@ -2,7 +2,7 @@
 
 Run background coding tasks on [visx](https://github.com/airbnb/visx) from your terminal. Each ticket gets a [Modal Sandbox](https://modal.com/docs/guide/sandboxes) with Claude, the dev server and Playwright. Preview changes, request revisions, then apply the patch locally or push it as a private PR with one command.
 
-![A build prepares a visx Image before each new ticket and once a day. Controller Functions start one Sandbox per ticket, checkpoint edits and save review files to a Volume. A separate publisher writes to GitHub.](docs/architecture.png)
+![Inside Modal, a Build Sandbox pulls airbnb/visx and snapshots a Base Image before each ticket and once a day. The DevAI CLI calls Controller Functions, which drive one Ticket Sandbox per ticket. That Sandbox can reach only the Anthropic API, with the key injected by Modal, and saves to a Checkpoint Image. The Controller keeps sessions in a Dict and files and screenshots in a Volume. A Publisher holding the GitHub token reads them and opens a branch and PR in the private copy. A browser previews the Sandbox directly.](docs/architecture.png)
 
 [Editable Excalidraw diagram](docs/architecture.excalidraw) · [Controller](devai_app/controller.py) · [Agent](devai_app/sandbox/agent.py) · [Demo checks](devai_app/sandbox/visx_checks.py) · [GitHub publisher](devai_app/github.py)
 
