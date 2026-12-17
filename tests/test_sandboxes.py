@@ -31,7 +31,7 @@ def test_ticket_sandbox_starts_restricted_and_never_runs_setup(sandbox, image="a
 
 def test_build_sandbox_boots_the_builder_image_with_setup_access(sandbox):
     builder = SimpleNamespace(object_id="builder")
-    agent_image = ws.snapshot_agent_image(builder)
+    agent_image = ws.build_and_snapshot(builder)
     commands = [call.args[1] for call in ws.shell.call_args_list]
     assert commands[0].startswith("git clone") and "yarn install" in commands[1]
     kwargs = ws.modal.Sandbox.create.call_args.kwargs

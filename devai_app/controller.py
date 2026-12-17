@@ -8,7 +8,7 @@ import modal
 from . import github
 from .app import app, db, load, reviews, save
 from .config import DEFAULT_TIMEOUT, TURN_TIMEOUT
-from .sandboxes import UPSTREAM, collect_review, open_sandbox, run_agent, save_turn, snapshot_agent_image
+from .sandboxes import UPSTREAM, build_and_snapshot, collect_review, open_sandbox, run_agent, save_turn
 from .state import AgentImage
 
 SIZES = ("desktop", "mobile")
@@ -26,7 +26,7 @@ def build_agent_image() -> dict[str, Any]:
     previous: AgentImage | None = db.get("agent_image")
     if previous and (previous["head"], previous["builder_image"]) == (head, builder_image.object_id):
         return {"unchanged": head}
-    db["agent_image"] = agent_image = snapshot_agent_image(builder_image)
+    db["agent_image"] = agent_image = build_and_snapshot(builder_image)
     return agent_image
 
 

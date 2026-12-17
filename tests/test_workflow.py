@@ -159,7 +159,7 @@ def test_build_only_when_the_commit_or_builder_image_changed(monkeypatch, head, 
     monkeypatch.setattr(c.modal.Image, "from_name", lambda _: SimpleNamespace(build=lambda _: image))
     monkeypatch.setattr(c.github, "latest_commit", lambda repo: head)
     snapshot = Mock(return_value={"image": "new", "head": head, "builder_image": builder})
-    monkeypatch.setattr(c, "snapshot_agent_image", snapshot)
+    monkeypatch.setattr(c, "build_and_snapshot", snapshot)
     result = c.build_agent_image.local()
     assert snapshot.called == rebuilt
     assert result == (snapshot.return_value if rebuilt else {"unchanged": "head"})

@@ -44,7 +44,7 @@ INFERENCE = modal.OutboundPolicy(
 )
 
 
-def snapshot_agent_image(builder_image: modal.Image) -> AgentImage:
+def build_and_snapshot(builder_image: modal.Image) -> AgentImage:
     """Clone and build visx on the builder Image, and snapshot the result as a new Agent Image."""
     sb = modal.Sandbox.create(
         app=app,
